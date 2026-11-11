@@ -10,6 +10,14 @@ spring:
     import:
       - optional:nacos:stats-service.yaml?group=STATS&refreshEnabled=true
   cloud:
+    # Feign 每次调用打一行「方法 + URL + 状态 + 耗时」：验证 stats→place 是否真的发出去了，
+    # 靠的就是这行。basic 不打 body，5000 条 adcode 不会灌进日志。
+    # 开着它还需要 logging.level.com.hc.lifemap.stats.client=DEBUG，两个都生效才输出。
+    openfeign:
+      client:
+        config:
+          default:
+            logger-level: basic
     nacos:
       server-addr: ${NACOS_ADDR:127.0.0.1:8848}
       discovery:
@@ -61,3 +69,5 @@ logging:
     level: "%5p [traceId=%X{traceId:-}]"
   level:
     com.alibaba.nacos: warn
+    # 只开 Feign 客户端包：Feign 的日志走 slf4j，logger-level 配了还得这一行才真输出
+    com.hc.lifemap.stats.client: debug
