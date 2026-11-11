@@ -1,7 +1,10 @@
 package com.hc.lifemap.place.mapper;
 
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.hc.lifemap.place.dto.RegionRow;
 import com.hc.lifemap.place.entity.Place;
+import org.apache.ibatis.annotations.Arg;
+import org.apache.ibatis.annotations.ConstructorArgs;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
@@ -34,4 +37,33 @@ public interface PlaceMapper extends BaseMapper<Place> {
     /** 去重后的总数，供调用方判断还能不能继续翻页。 */
     @Select("SELECT count(DISTINCT adcode) FROM place WHERE deleted_at IS NULL AND adcode IS NOT NULL")
     long countDistinctAdcodes();
+
+    /**
+     * 逐条有效地点的行政区信息（**不去重**），供 stats 做「去了几个地方」的聚合。
+     *
+     * <p>与 {@link #selectDistinctAdcodes} 的区别是口径：那条给「去过哪些区」，
+     * 这条给「去了几次」。点亮面板的深浅代表后者，同城不同区的三条记录要算三次。</p>
+     *
+     * <p>不过滤 adcode 为 null：这些记录点亮不了，但属地点的总数，
+     * 统计卡的 placeCount 少了它们就与 {@code /api/places} 的 total 对不上。</p>
+     *
+     * <p>按 id 排序而不是 adcode：翻页要求排序键唯一。adcode 大量重复，
+     * 同值行在 PG 里顺序不保证稳定，LIMIT/OFFSET 会漏行或重复行。</p>
+     */
+    @Select("""
+            SELECT adcode, province, city FROM place
+            WHERE deleted_at IS NULL
+            ORDER BY id
+            LIMIT #{limit} OFFSET #{offset}
+            """)
+    @ConstructorArgs({
+            @Arg(column = "adcode", javaType = String.class),
+            @Arg(column = "province", javaType = String.class),
+            @Arg(column = "city", javaType = String.class)
+    })
+    List<RegionRow> selectRegionRows(@Param("limit") int limit, @Param("offset") int offset);
+
+    /** 全部有效地点数（含没有 adcode 的），与 {@code GET /api/places} 的 total 同口径。 */
+    @Select("SELECT count(*) FROM place WHERE deleted_at IS NULL")
+    long countPlaces();
 }

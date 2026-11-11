@@ -1,5 +1,7 @@
 package com.hc.lifemap.place.mapper;
 
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.hc.lifemap.place.dto.RegionRow;
 import com.hc.lifemap.place.entity.Place;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -36,5 +38,25 @@ class PlaceMapperTest {
         assertNotNull(rows, "selectList 不应返回 null");
         assertEquals(total.longValue(), rows.size(), "count 与 list 的行数必须一致");
         assertTrue(total >= 0);
+    }
+
+    /**
+     * 内部接口 {@code /internal/places/regions} 的两条查询。
+     *
+     * <p>重点是 record 的构造映射（{@code @ConstructorArgs}）：不加的话 MyBatis 找不到无参构造器，
+     * 要到运行时才报「No constructor found」，而接口本身就是给 stats 用的，出问题只有联调时才发现。</p>
+     *
+     * <p>断言 {@code countPlaces} 与「未软删总数」相等，而不是断言具体数字：库是长期存在的
+     * 数据卷，写死数字会在下一次插入地点时变成固定报红。</p>
+     */
+    @Test
+    void regionRowsMapAndCountMatchesActivePlaces() {
+        List<RegionRow> rows = placeMapper.selectRegionRows(10, 0);
+        assertNotNull(rows, "selectRegionRows 不应返回 null");
+        assertTrue(rows.size() <= 10, "LIMIT 10 不应超过 10 行");
+
+        Long active = placeMapper.selectCount(Wrappers.<Place>lambdaQuery().isNull(Place::getDeletedAt));
+        assertEquals(active.longValue(), placeMapper.countPlaces(),
+                "countPlaces 必须等于未软删的地点总数，统计卡的 placeCount 靠它对齐");
     }
 }

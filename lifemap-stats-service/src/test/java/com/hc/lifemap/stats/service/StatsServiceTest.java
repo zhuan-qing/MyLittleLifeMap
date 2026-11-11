@@ -1,0 +1,138 @@
+package com.hc.lifemap.stats.service;
+
+import com.hc.lifemap.common.api.ApiResponse;
+import com.hc.lifemap.common.api.ErrorCode;
+import com.hc.lifemap.stats.client.PlaceClient;
+import com.hc.lifemap.stats.dto.RegionLightup;
+import com.hc.lifemap.stats.dto.RegionPageResponse;
+import com.hc.lifemap.stats.dto.RegionPageResponse.Region;
+import com.hc.lifemap.stats.dto.StatsSnapshot;
+import com.hc.lifemap.stats.exception.StatsDependencyException;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+/**
+ * 聚合口径的验收集：不起 Spring、不连库，只验「怎么数」。
+ *
+ * <p>口径一旦数错，前端看到的颜色深浅全错，而且很难在页面上发现——所以这里断言的是
+ * 具体的省/市/数字，不是「不抛异常」。</p>
+ */
+class StatsServiceTest {
+
+    private final PlaceClient placeClient = mock(PlaceClient.class);
+    private final StatsService statsService = new StatsService(placeClient);
+
+    @Test
+    @DisplayName("3 条杭州 + 1 条宁波：浙江省 4、杭州市 3、宁波市 1，同城不同区归并")
+    void shouldAggregateProvincesAndCities() {
+        givenPages(Map.of(1, page(4,
+                region("330106", "浙江省", "杭州市"),
+                region("330108", "浙江省", "杭州市"),
+                region("330110", "浙江省", "杭州市"),
+                region("330203", "浙江省", "宁波市"))));
+
+        StatsSnapshot snapshot = statsService.snapshot();
+
+        assertThat(snapshot.provinces()).containsExactly(new RegionLightup("330000", "浙江省", 4));
+        assertThat(snapshot.cities()).containsExactly(
+                new RegionLightup("330100", "杭州市", 3),
+                new RegionLightup("330200", "宁波市", 1));
+        assertThat(snapshot.placeCount()).isEqualTo(4);
+    }
+
+    @Test
+    @DisplayName("adcode 为 null 的记录跳过聚合，但仍计入 placeCount")
+    void shouldSkipNullAdcodeButKeepItInPlaceCount() {
+        givenPages(Map.of(1, page(2,
+                region(null, null, null),
+                region("330106", "浙江省", "杭州市"))));
+
+        StatsSnapshot snapshot = statsService.snapshot();
+
+        assertThat(snapshot.provinces()).containsExactly(new RegionLightup("330000", "浙江省", 1));
+        assertThat(snapshot.placeCount()).isEqualTo(2);
+    }
+
+    @Test
+    @DisplayName("一条记录都没有：两级列表为空、placeCount 为 0，不抛异常")
+    void shouldHandleEmptyDatabase() {
+        givenPages(Map.of(1, page(0)));
+
+        StatsSnapshot snapshot = statsService.snapshot();
+
+        assertThat(snapshot.provinces()).isEmpty();
+        assertThat(snapshot.cities()).isEmpty();
+        assertThat(snapshot.placeCount()).isZero();
+    }
+
+    @Test
+    @DisplayName("超过一页时继续翻页，直到拿满 total")
+    void shouldWalkAllPages() {
+        givenPages(Map.of(
+                1, page(3, region("330106", "浙江省", "杭州市"), region("330108", "浙江省", "杭州市")),
+                2, page(3, region("110108", "北京市", "北京市"))));
+
+        StatsSnapshot snapshot = statsService.snapshot();
+
+        assertThat(snapshot.placeCount()).isEqualTo(3);
+        assertThat(snapshot.provinces()).containsExactly(
+                new RegionLightup("110000", "北京市", 1),
+                new RegionLightup("330000", "浙江省", 2));
+        assertThat(snapshot.cities()).hasSize(2);
+    }
+
+    @Test
+    @DisplayName("省名为空时先用 adcode 兜底，后面的真实名称覆盖兜底值")
+    void shouldFallbackToAdcodeThenBeOverridden() {
+        givenPages(Map.of(1, page(2,
+                region("330106", null, null),
+                region("330108", "浙江省", "杭州市"))));
+
+        StatsSnapshot snapshot = statsService.snapshot();
+
+        assertThat(snapshot.provinces()).containsExactly(new RegionLightup("330000", "浙江省", 2));
+        assertThat(snapshot.cities()).containsExactly(new RegionLightup("330100", "杭州市", 2));
+    }
+
+    @Test
+    @DisplayName("place 返回业务错误：抛依赖异常，不静默当成空数据")
+    void shouldFailOnBusinessError() {
+        when(placeClient.regions(anyInt(), anyInt())).thenReturn(new ApiResponse<>(
+                ErrorCode.INTERNAL_ERROR.code(), "服务内部错误", null, null, Instant.now()));
+
+        assertThatThrownBy(() -> statsService.snapshot())
+                .isInstanceOf(StatsDependencyException.class)
+                .hasMessageContaining("服务内部错误");
+    }
+
+    /** 按页码造响应；未声明的页码一律返回空页，模拟「翻过头了」。 */
+    private void givenPages(Map<Integer, RegionPageResponse> pages) {
+        when(placeClient.regions(anyInt(), anyInt())).thenAnswer(invocation -> {
+            int page = invocation.getArgument(0);
+            RegionPageResponse data = pages.get(page);
+            if (data == null) {
+                long total = pages.values().iterator().next().total();
+                data = new RegionPageResponse(List.of(), total);
+            }
+            return ApiResponse.ok(data);
+        });
+    }
+
+    private static RegionPageResponse page(long total, Region... regions) {
+        return new RegionPageResponse(List.of(regions), total);
+    }
+
+    private static Region region(String adcode, String province, String city) {
+        return new Region(adcode, province, city);
+    }
+}
