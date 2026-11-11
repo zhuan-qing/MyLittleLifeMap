@@ -11,6 +11,11 @@
 
 set -uo pipefail
 
+# 本机验收一律绕开系统代理：带 HTTP_PROXY 的机器上，curl 会把 127.0.0.1 也发给代理，
+# 结果「端口压根没监听」被代理翻译成 502，脚本会误判成「服务在跑但下游挂了」。
+export NO_PROXY="127.0.0.1,localhost,${NO_PROXY:-}"
+export no_proxy="${NO_PROXY}"
+
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 if [[ -f .env ]]; then
@@ -35,6 +40,8 @@ FAIL=0
 ok()   { PASS=$((PASS + 1)); printf '  \033[32m[PASS]\033[0m %s\n' "$*"; }
 bad()  { FAIL=$((FAIL + 1)); printf '  \033[31m[FAIL]\033[0m %s\n' "$*"; }
 info() { printf '  \033[36m[SKIP]\033[0m %s\n' "$*"; }
+# 只提示不判失败：用于「设计上允许短暂不一致」的检查（如 5 分钟缓存窗口）
+warn() { printf '  \033[33m[WARN]\033[0m %s\n' "$*"; }
 
 section() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 
@@ -221,6 +228,57 @@ if [[ "$(curl -s -o /dev/null -w '%{http_code}' "${GW_BASE}/api/places" || true)
   fi
 else
   info "gateway :${GATEWAY_PORT:-8080} 未启动，跳过鉴权检查"
+fi
+
+# ---------------------------------------------------------------- 统计服务
+section "9. stats 统计（可选，stats 未启动则跳过）"
+STATS_BASE="http://127.0.0.1:${STATS_PORT:-8083}"
+if [[ "$(curl -s -o /dev/null -w '%{http_code}' "${STATS_BASE}/actuator/health" || true)" != "000" ]]; then
+
+  # 点亮：省市两级列表都要在，缺一个前端地图就只亮一半
+  lightup="$(curl -s "${STATS_BASE}/api/stats/lightup" || true)"
+  if printf '%s' "${lightup}" | grep -q '"provinces"' && printf '%s' "${lightup}" | grep -q '"cities"'; then
+    ok "GET /api/stats/lightup 返回 provinces/cities"
+  else
+    bad "lightup 不符合 §6.4 契约: ${lightup}"
+  fi
+
+  summary="$(curl -s "${STATS_BASE}/api/stats/summary" || true)"
+  province_count="$(printf '%s' "${summary}" | sed -n 's/.*"provinceCount":\([0-9]*\).*/\1/p')"
+  city_count="$(printf '%s' "${summary}" | sed -n 's/.*"cityCount":\([0-9]*\).*/\1/p')"
+  stats_total="$(printf '%s' "${summary}" | sed -n 's/.*"placeCount":\([0-9]*\).*/\1/p')"
+  if [[ -n "${stats_total}" ]]; then
+    ok "GET /api/stats/summary 返回三个数（省 ${province_count} / 市 ${city_count} / 地点 ${stats_total}）"
+    if [ "${province_count}" -le "${city_count}" ]; then
+      ok "省数 ≤ 市数（${province_count} ≤ ${city_count}）"
+    else
+      bad "省数 ${province_count} 大于市数 ${city_count}"
+    fi
+  else
+    bad "summary 不符合 §6.4 契约: ${summary}"
+  fi
+
+  # 与地点列表对账：两者同源，但缓存有 5 分钟窗口，刚写完地点时不一致属正常，只提示
+  if [[ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${PLACE_PORT:-8081}/api/places?page=1&size=1" || true)" = "200" ]]; then
+    places_total="$(curl -s "http://127.0.0.1:${PLACE_PORT:-8081}/api/places?page=1&size=1" \
+      | sed -n 's/.*"total":\([0-9]*\).*/\1/p' | head -n1)"
+    if [[ -n "${places_total}" && "${places_total}" = "${stats_total}" ]]; then
+      ok "placeCount 与 /api/places 的 total 一致（${stats_total}）"
+    else
+      warn "placeCount=${stats_total} 与 places total=${places_total} 不一致（缓存 5 分钟窗口内属正常）"
+    fi
+  fi
+
+  # 缓存确实写进去了：TTL 不该超过 300 秒
+  ttl="$(docker compose exec -T redis redis-cli -a "${REDIS_PASSWORD}" --no-auth-warning \
+        -n 1 TTL lifemap:stats:lightup:v1 2>/dev/null | tr -d '\r')"
+  if [[ "${ttl}" =~ ^[0-9]+$ ]] && [ "${ttl}" -le 300 ]; then
+    ok "点亮缓存 TTL=${ttl}s（key lifemap:stats:lightup:v1）"
+  else
+    warn "点亮缓存未命中或不可读（TTL=${ttl}）：可能刚过期，或 Redis 降级中"
+  fi
+else
+  info "stats :${STATS_PORT:-8083} 未启动，跳过统计检查"
 fi
 
 # ---------------------------------------------------------------- 汇总
