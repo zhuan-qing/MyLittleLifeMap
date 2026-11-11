@@ -1,7 +1,9 @@
 package com.hc.lifemap.gateway.filter;
 
+import com.hc.lifemap.common.api.ErrorCode;
 import com.hc.lifemap.common.constant.HeaderConstants;
 import com.hc.lifemap.gateway.config.JwtProperties;
+import com.hc.lifemap.gateway.web.ApiResponseWriter;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.ExpiredJwtException;
 import io.jsonwebtoken.JwtException;
@@ -42,10 +44,12 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
     private static final List<String> WHITELIST = List.of("/api/login", "/actuator");
 
     private final SecretKey signingKey;
+    private final ApiResponseWriter responseWriter;
 
-    public JwtAuthGlobalFilter(JwtProperties jwtProperties) {
+    public JwtAuthGlobalFilter(JwtProperties jwtProperties, ApiResponseWriter responseWriter) {
         // 与 place 用同一份密钥：那边签、这边验，值不同就是全站 401
         this.signingKey = Keys.hmacShaKeyFor(jwtProperties.secret().getBytes(StandardCharsets.UTF_8));
+        this.responseWriter = responseWriter;
     }
 
     @Override
@@ -57,7 +61,7 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
 
         String authorization = exchange.getRequest().getHeaders().getFirst(HttpHeaders.AUTHORIZATION);
         if (authorization == null || !authorization.startsWith(BEARER_PREFIX)) {
-            return unauthorized(exchange, "缺少 Authorization: Bearer 头");
+            return unauthorized(exchange, "请先登录");
         }
 
         Claims claims;
@@ -70,14 +74,15 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
                     .parseSignedClaims(authorization.substring(BEARER_PREFIX.length()).trim())
                     .getPayload();
         } catch (ExpiredJwtException e) {
-            return unauthorized(exchange, "凭证已过期");
+            return unauthorized(exchange, "登录已过期，请重新登录");
         } catch (JwtException | IllegalArgumentException e) {
-            return unauthorized(exchange, "凭证不合法: " + e.getClass().getSimpleName());
+            log.debug("凭证解析失败: {}", e.getClass().getSimpleName());
+            return unauthorized(exchange, "登录状态无效，请重新登录");
         }
 
         String userId = claims.getSubject();
         if (userId == null || userId.isBlank()) {
-            return unauthorized(exchange, "凭证缺少 sub");
+            return unauthorized(exchange, "登录状态无效，请重新登录");
         }
 
         ServerHttpRequest request = exchange.getRequest().mutate()
@@ -100,12 +105,11 @@ public class JwtAuthGlobalFilter implements GlobalFilter, Ordered {
         return false;
     }
 
-    /** 401 的响应体在 P3-T05 统一成 ApiResponse，这里先把状态码与原因定下来。 */
-    private Mono<Void> unauthorized(ServerWebExchange exchange, String reason) {
+    /** 401 的 body 与业务服务同构（code 10401 + 可展示文案），前端据此跳登录页。 */
+    private Mono<Void> unauthorized(ServerWebExchange exchange, String message) {
         log.debug("拒绝请求 {} {}: {}", exchange.getRequest().getMethod(),
-                exchange.getRequest().getPath().value(), reason);
-        exchange.getResponse().setStatusCode(HttpStatus.UNAUTHORIZED);
-        return exchange.getResponse().setComplete();
+                exchange.getRequest().getPath().value(), message);
+        return responseWriter.write(exchange, HttpStatus.UNAUTHORIZED, ErrorCode.UNAUTHORIZED, message);
     }
 
     @Override
