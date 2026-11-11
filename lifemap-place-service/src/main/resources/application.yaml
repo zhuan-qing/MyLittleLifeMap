@@ -69,6 +69,12 @@ lifemap:
     amap:
       key: ${AMAP_WEB_KEY:}
       base-url: https://restapi.amap.com
+  jwt:
+    # 签名密钥同样不落仓库：.env 里的 LIFEMAP_JWT_SECRET，至少 32 字节（HS256 硬要求）
+    # 换密钥 = 所有已发出去的 token 立刻失效，正好当"全员下线"开关用
+    secret: ${LIFEMAP_JWT_SECRET:}
+    # 七天。前端拿 expiresIn 提前一天提示重新登录，不用自己算过期时间
+    ttl: 7d
 
 logging:
   pattern:

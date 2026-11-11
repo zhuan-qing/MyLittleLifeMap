@@ -46,6 +46,8 @@
 		<metadata-extractor.version>2.19.0</metadata-extractor.version>
 		<!-- WebP 编码：JDK 不带，靠这个 ImageIO 插件（内含 libwebp 原生库） -->
 		<webp-imageio.version>0.9.0</webp-imageio.version>
+		<!-- JWT：jjwt 0.12 拆成 api/impl/jackson 三件，代码只依赖 api -->
+		<jjwt.version>0.12.6</jjwt.version>
 	</properties>
 
 	<dependencyManagement>
