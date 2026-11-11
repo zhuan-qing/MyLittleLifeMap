@@ -8,6 +8,16 @@ spring:
     name: gateway
   main:
     web-application-type: reactive
+  # 网关不落库，Redis 是给后续限流/登录态用的；pom 里的 reactive-redis 一旦在，
+  # 不配连接健康检查就一直 DOWN（探活看着像没起来），所以这里先接上
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:lifemap_dev_2026}
+      # 用 0 号库，1 号库留给 stats 的点亮缓存
+      database: 0
+      timeout: 2s
   config:
     # 配置中心优先级：本地 application.yaml 是兜底默认值，Nacos 上的同名配置作为环境覆盖
     import:

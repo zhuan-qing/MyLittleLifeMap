@@ -166,6 +166,63 @@ else
   info "media :${MEDIA_PORT:-8082} 未启动，跳过内部接口检查"
 fi
 
+# ---------------------------------------------------------------- 网关鉴权
+section "8. 网关鉴权（可选，gateway 未启动则跳过）"
+GW_BASE="http://127.0.0.1:${GATEWAY_PORT:-8080}"
+if [[ "$(curl -s -o /dev/null -w '%{http_code}' "${GW_BASE}/api/places" || true)" != "000" ]]; then
+  # 无凭证：401 且 body 与业务服务同构（前端靠 code 判跳登录页，不能是浏览器默认白页）
+  resp="$(curl -s -w '\n%{http_code}' "${GW_BASE}/api/places" || true)"
+  status="$(printf '%s' "${resp}" | tail -n1)"
+  body="$(printf '%s' "${resp}" | sed '$d')"
+  if [ "${status}" = "401" ] && printf '%s' "${body}" | grep -q '"code":10401'; then
+    ok "无凭证访问 /api/places → 401 + code 10401"
+  else
+    bad "无凭证访问 /api/places → ${status} ${body}"
+  fi
+
+  # 白名单：探活不能被鉴权拦住，否则容器健康检查会一直红
+  if [[ "$(curl -s -o /dev/null -w '%{http_code}' "${GW_BASE}/actuator/health" || true)" != "401" ]]; then
+    ok "白名单 /actuator/health 不需要凭证"
+  else
+    bad "白名单 /actuator/health 被 401 拦住了"
+  fi
+
+  # 内部接口只能内网调：从 8080 打进来必须 404，而不是被顺手转发出去
+  if [[ "$(curl -s -o /dev/null -w '%{http_code}' "${GW_BASE}/internal/places/codes" || true)" = "404" ]]; then
+    ok "/internal/** 不被网关路由（404）"
+  else
+    bad "/internal/places/codes 没被挡在网关外"
+  fi
+
+  # 登录 → 带 token 访问：验证"有凭证能到下游"
+  if [[ -n "${LIFEMAP_INIT_PASSWORD:-}" ]]; then
+    token="$(curl -s -X POST "${GW_BASE}/api/login" -H 'Content-Type: application/json' \
+      -d "{\"password\":\"${LIFEMAP_INIT_PASSWORD}\"}" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
+    if [[ -n "${token}" ]]; then
+      ok "登录拿到 token"
+      if [[ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer ${token}" \
+        "${GW_BASE}/api/places" || true)" = "200" ]]; then
+        ok "带 token 访问 /api/places → 200"
+      else
+        bad "带 token 访问 /api/places 失败"
+      fi
+    else
+      bad "登录没取到 token（.env 的 LIFEMAP_INIT_PASSWORD 与库里密码可能不一致）"
+    fi
+  else
+    info "未设置 LIFEMAP_INIT_PASSWORD，跳过登录检查"
+  fi
+
+  # 每个响应都要有 traceId，否则出问题时四个控制台的日志串不起来
+  if curl -s -o /dev/null -D - "${GW_BASE}/api/places" | grep -qi '^x-trace-id:'; then
+    ok "响应头带 X-Trace-Id"
+  else
+    bad "响应头缺 X-Trace-Id"
+  fi
+else
+  info "gateway :${GATEWAY_PORT:-8080} 未启动，跳过鉴权检查"
+fi
+
 # ---------------------------------------------------------------- 汇总
 printf '\n\033[1m结果：%d 通过 / %d 失败\033[0m\n' "${PASS}" "${FAIL}"
 [[ "${FAIL}" -eq 0 ]] || exit 1
