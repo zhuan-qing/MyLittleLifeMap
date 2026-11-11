@@ -74,6 +74,12 @@ management:
       probes:
         enabled: true
 
+lifemap:
+  jwt:
+    # 与 place-service 签 token 用的是同一个值，改动必须两边一起改；
+    # 短于 32 字节网关直接起不来（验不了签的网关没有存在意义）
+    secret: ${LIFEMAP_JWT_SECRET:}
+
 logging:
   pattern:
     level: "%5p [traceId=%X{traceId:-}]"
