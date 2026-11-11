@@ -8,6 +8,7 @@ import com.hc.lifemap.stats.dto.RegionLightup;
 import com.hc.lifemap.stats.dto.RegionPageResponse;
 import com.hc.lifemap.stats.dto.RegionPageResponse.Region;
 import com.hc.lifemap.stats.dto.StatsSnapshot;
+import com.hc.lifemap.stats.dto.StatsSummary;
 import com.hc.lifemap.stats.exception.StatsDependencyException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -69,6 +70,24 @@ class StatsServiceTest {
         statsService.snapshot();
 
         verify(cache).put(any(StatsSnapshot.class));
+    }
+
+    @Test
+    @DisplayName("summary 与 lightup 读同一份快照：三个数与点亮视图不会打架")
+    void summaryShouldAgreeWithLightup() {
+        givenPages(Map.of(1, page(4,
+                region("330106", "浙江省", "杭州市"),
+                region("330108", "浙江省", "杭州市"),
+                region("330110", "浙江省", "杭州市"),
+                region("330203", "浙江省", "宁波市"))));
+
+        StatsSnapshot snapshot = statsService.snapshot();
+        StatsSummary summary = statsService.summary();
+
+        assertThat(summary.provinceCount()).isEqualTo(snapshot.provinces().size()).isEqualTo(1);
+        assertThat(summary.cityCount()).isEqualTo(snapshot.cities().size()).isEqualTo(2);
+        assertThat(summary.placeCount()).isEqualTo(snapshot.placeCount()).isEqualTo(4);
+        assertThat(summary.provinceCount()).isLessThanOrEqualTo(summary.cityCount());
     }
 
     @Test

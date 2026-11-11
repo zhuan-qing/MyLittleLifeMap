@@ -7,6 +7,7 @@ import com.hc.lifemap.stats.client.PlaceClient;
 import com.hc.lifemap.stats.dto.RegionLightup;
 import com.hc.lifemap.stats.dto.RegionPageResponse;
 import com.hc.lifemap.stats.dto.StatsSnapshot;
+import com.hc.lifemap.stats.dto.StatsSummary;
 import com.hc.lifemap.stats.exception.StatsDependencyException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -76,6 +77,16 @@ public class StatsService {
         StatsSnapshot fresh = loadFromPlace();
         cache.put(fresh);
         return fresh;
+    }
+
+    /**
+     * 首页三张统计卡。
+     *
+     * <p>直接读同一份快照，不再单独发请求：三个数只要有一次独立取数，就会出现
+     * 「点亮 6 个、总计 7 个」这种自相矛盾——用户只会在心里给这个应用打个叉。</p>
+     */
+    public StatsSummary summary() {
+        return StatsSummary.from(snapshot());
     }
 
     /** 真正的取数与聚合；只在缓存未命中时执行（正常情况下 5 分钟一次）。 */

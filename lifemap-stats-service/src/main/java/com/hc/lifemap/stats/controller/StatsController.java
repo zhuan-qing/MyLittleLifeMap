@@ -2,6 +2,7 @@ package com.hc.lifemap.stats.controller;
 
 import com.hc.lifemap.common.api.ApiResponse;
 import com.hc.lifemap.stats.dto.LightupResponse;
+import com.hc.lifemap.stats.dto.StatsSummary;
 import com.hc.lifemap.stats.service.StatsService;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -28,5 +29,16 @@ public class StatsController {
     @GetMapping("/lightup")
     public ApiResponse<LightupResponse> lightup() {
         return ApiResponse.ok(LightupResponse.from(statsService.snapshot()));
+    }
+
+    /**
+     * 首页三张统计卡：去过几个省、几个市、几条记录（dev_doc §6.4）。
+     *
+     * <p>与 {@link #lightup} 读的是同一份快照（同一份 Redis 缓存），所以左边列表、
+     * 中间地图、右边统计卡的数永远对得上。</p>
+     */
+    @GetMapping("/summary")
+    public ApiResponse<StatsSummary> summary() {
+        return ApiResponse.ok(statsService.summary());
     }
 }
