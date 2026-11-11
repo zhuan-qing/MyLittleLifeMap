@@ -2,23 +2,30 @@ package com.hc.lifemap.stats.service;
 
 import com.hc.lifemap.common.api.ApiResponse;
 import com.hc.lifemap.common.api.ErrorCode;
+import com.hc.lifemap.stats.cache.LightupCache;
 import com.hc.lifemap.stats.client.PlaceClient;
 import com.hc.lifemap.stats.dto.RegionLightup;
 import com.hc.lifemap.stats.dto.RegionPageResponse;
 import com.hc.lifemap.stats.dto.RegionPageResponse.Region;
 import com.hc.lifemap.stats.dto.StatsSnapshot;
 import com.hc.lifemap.stats.exception.StatsDependencyException;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -30,7 +37,39 @@ import static org.mockito.Mockito.when;
 class StatsServiceTest {
 
     private final PlaceClient placeClient = mock(PlaceClient.class);
-    private final StatsService statsService = new StatsService(placeClient);
+    private final LightupCache cache = mock(LightupCache.class);
+    private final StatsService statsService = new StatsService(placeClient, cache);
+
+    /** 默认当成「缓存未命中」：Mockito 对 Optional 返回类型默认给 null，不 stub 会直接 NPE。 */
+    @BeforeEach
+    void cacheMissByDefault() {
+        when(cache.get()).thenReturn(Optional.empty());
+    }
+
+    @Test
+    @DisplayName("缓存命中：不碰 place，直接用缓存里的快照")
+    void shouldUseCachedSnapshot() {
+        StatsSnapshot cached = new StatsSnapshot(
+                List.of(new RegionLightup("330000", "浙江省", 4)),
+                List.of(new RegionLightup("330100", "杭州市", 3), new RegionLightup("330200", "宁波市", 1)),
+                4);
+        when(cache.get()).thenReturn(Optional.of(cached));
+
+        StatsSnapshot snapshot = statsService.snapshot();
+
+        assertThat(snapshot).isSameAs(cached);
+        verifyNoInteractions(placeClient);
+    }
+
+    @Test
+    @DisplayName("缓存未命中：算完回填一次，下一次才有得命中")
+    void shouldFillCacheAfterMiss() {
+        givenPages(Map.of(1, page(1, region("330106", "浙江省", "杭州市"))));
+
+        statsService.snapshot();
+
+        verify(cache).put(any(StatsSnapshot.class));
+    }
 
     @Test
     @DisplayName("3 条杭州 + 1 条宁波：浙江省 4、杭州市 3、宁波市 1，同城不同区归并")
@@ -113,6 +152,8 @@ class StatsServiceTest {
         assertThatThrownBy(() -> statsService.snapshot())
                 .isInstanceOf(StatsDependencyException.class)
                 .hasMessageContaining("服务内部错误");
+        // 失败不写缓存：否则这 5 分钟里每次请求都拿到一份「空成功」
+        verify(cache, never()).put(any(StatsSnapshot.class));
     }
 
     /** 按页码造响应；未声明的页码一律返回空页，模拟「翻过头了」。 */

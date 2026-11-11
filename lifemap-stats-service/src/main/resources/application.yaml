@@ -71,3 +71,5 @@ logging:
     com.alibaba.nacos: warn
     # 只开 Feign 客户端包：Feign 的日志走 slf4j，logger-level 配了还得这一行才真输出
     com.hc.lifemap.stats.client: debug
+    # 「命中缓存」那行是 debug：验证 5 分钟内不再打 place，就靠它（P4-T03）
+    com.hc.lifemap.stats.service: debug

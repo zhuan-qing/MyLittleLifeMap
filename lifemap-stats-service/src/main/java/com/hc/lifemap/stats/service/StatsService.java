@@ -2,6 +2,7 @@ package com.hc.lifemap.stats.service;
 
 import com.hc.lifemap.common.api.ApiResponse;
 import com.hc.lifemap.common.api.ErrorCode;
+import com.hc.lifemap.stats.cache.LightupCache;
 import com.hc.lifemap.stats.client.PlaceClient;
 import com.hc.lifemap.stats.dto.RegionLightup;
 import com.hc.lifemap.stats.dto.RegionPageResponse;
@@ -16,6 +17,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.TreeMap;
 
 /**
@@ -49,18 +51,35 @@ public class StatsService {
     private static final String CITY_SUFFIX = "00";
 
     private final PlaceClient placeClient;
+    private final LightupCache cache;
 
-    public StatsService(PlaceClient placeClient) {
+    public StatsService(PlaceClient placeClient, LightupCache cache) {
         this.placeClient = placeClient;
+        this.cache = cache;
     }
 
     /**
-     * 一次性算出点亮与总数（T03 会在外面包一层 5 分钟缓存）。
+     * 点亮结果的唯一入口：先问缓存，未命中才去 place 拉一遍并回填。
      *
      * <p>省、市、总数必须来自同一趟读取：分成三次请求，用户中途新增一个地点，
-     * 就会出现「点亮 6 个、总计 7 个」的自相矛盾。</p>
+     * 就会出现「点亮 6 个、总计 7 个」的自相矛盾。缓存里存的就是这一整份快照，
+     * 所以 {@code /lightup} 与 {@code /summary} 天然同源。</p>
      */
     public StatsSnapshot snapshot() {
+        Optional<StatsSnapshot> cached = cache.get();
+        if (cached.isPresent()) {
+            log.debug("点亮结果命中缓存 provinces={} cities={}",
+                    cached.get().provinces().size(), cached.get().cities().size());
+            return cached.get();
+        }
+
+        StatsSnapshot fresh = loadFromPlace();
+        cache.put(fresh);
+        return fresh;
+    }
+
+    /** 真正的取数与聚合；只在缓存未命中时执行（正常情况下 5 分钟一次）。 */
+    private StatsSnapshot loadFromPlace() {
         List<RegionPageResponse.Region> rows = new ArrayList<>();
         long total = 0;
         int pages = 0;
