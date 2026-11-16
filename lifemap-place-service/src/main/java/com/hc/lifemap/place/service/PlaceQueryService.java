@@ -4,24 +4,37 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.hc.lifemap.common.api.ErrorCode;
+import com.hc.lifemap.place.client.MediaPhotoClient;
+import com.hc.lifemap.place.client.MediaPhotoVO;
 import com.hc.lifemap.place.dto.PageResult;
 import com.hc.lifemap.place.dto.PlaceListItemVO;
 import com.hc.lifemap.place.dto.PlaceVO;
 import com.hc.lifemap.place.entity.Place;
 import com.hc.lifemap.place.exception.BizException;
 import com.hc.lifemap.place.mapper.PlaceMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * 地点读取侧：时间轴列表与单条详情。只管"按什么条件查、查出来长什么样"，不写库。
  *
  * <p>入参规整放在这里而不是 controller：T12 的内部接口会直接调本服务，
  * 校验只写在 controller 时那条路径就成了缺口。</p>
+ *
+ * <p><b>B1：列表带照片张数与封面。</b>照片在 media_db，按数据归属原则由 place 调
+ * media 的内部接口聚合，一次 IN 查询覆盖整页，不做 N+1。跨服务失败时整页降级为
+ * {@code photoCount=null}，列表照常返回——列表接口不能因为"次要信息拿不到"而 500。</p>
  */
 @Service
 public class PlaceQueryService {
+
+    private static final Logger log = LoggerFactory.getLogger(PlaceQueryService.class);
 
     /** 一屏左栏约 10 条，20 条足够覆盖首次滚动。 */
     public static final int DEFAULT_SIZE = 20;
@@ -30,9 +43,11 @@ public class PlaceQueryService {
     public static final int MAX_SIZE = 100;
 
     private final PlaceMapper placeMapper;
+    private final MediaPhotoClient mediaPhotoClient;
 
-    public PlaceQueryService(PlaceMapper placeMapper) {
+    public PlaceQueryService(PlaceMapper placeMapper, MediaPhotoClient mediaPhotoClient) {
         this.placeMapper = placeMapper;
+        this.mediaPhotoClient = mediaPhotoClient;
     }
 
     /**
@@ -49,7 +64,15 @@ public class PlaceQueryService {
 
         // LIMIT 由 T01 注册的 PaginationInnerInterceptor 拼出，缺了它会退化成全表查
         Page<Place> result = placeMapper.selectPage(Page.of(page, normalizeSize(size)), timelineQuery(year));
-        return PageResult.of(result, PlaceListItemVO::from);
+
+        Map<Long, PhotoBrief> photos = loadPhotoBriefs(result.getRecords());
+        return PageResult.of(result, place -> {
+            // photos 为 null = 跨服务调用失败：整页字段留 null，表示"没问到"
+            PhotoBrief brief = photos == null ? null : photos.get(place.getId());
+            return brief == null
+                    ? PlaceListItemVO.from(place)
+                    : PlaceListItemVO.from(place, brief.count(), brief.coverUrl());
+        });
     }
 
     /** 单条详情。软删的记录对外等同不存在，返回 10404 而不是给一条已删除的数据。 */
@@ -60,6 +83,64 @@ public class PlaceQueryService {
         }
         return PlaceVO.from(place);
     }
+
+    /* ---------- 照片摘要 ---------- */
+
+    /**
+     * 一页记录的照片摘要：{@code placeId → (张数, 封面地址)}。
+     *
+     * <p>返回值语义（调用方靠它区分"没有照片"与"没问到"）：</p>
+     * <ul>
+     *   <li>调用成功：每个 id 都有条目，没有照片的地点 {@code count=0}、{@code coverUrl=null}；</li>
+     *   <li>调用失败：返回 {@code null}，调用方整体降级，字段留 null。</li>
+     * </ul>
+     */
+    private Map<Long, PhotoBrief> loadPhotoBriefs(List<Place> places) {
+        if (places == null || places.isEmpty()) {
+            return Map.of();
+        }
+
+        List<Long> ids = places.stream().map(Place::getId).toList();
+        if (ids.size() > MediaPhotoClient.MAX_IDS) {
+            // 正常不可能发生（列表上限 100 < 200）。真到了这里说明有人绕过了 normalizeSize，
+            // 与其让 media 返回 400 再走降级，不如直接跳过并留下一条能被搜到的日志。
+            log.warn("一页地点数 {} 超过 media 内部接口上限 {}，本次不取照片信息", ids.size(), MediaPhotoClient.MAX_IDS);
+            return null;
+        }
+
+        Map<Long, List<MediaPhotoVO>> raw;
+        try {
+            raw = mediaPhotoClient.byPlaceIds(ids);
+        } catch (RuntimeException ex) {
+            // 只记异常类型与规模：Feign 异常里带着完整 URL，虽然不是密钥，但塞满日志没意义
+            log.warn("拉取照片摘要失败，本页降级为无照片信息 ids={} 原因={}",
+                    ids.size(), ex.getClass().getSimpleName());
+            return null;
+        }
+
+        // 先按"确实没有照片"铺满，再用 media 的返回覆盖 —— 这样"没出现在 map 里"才等于 0
+        Map<Long, PhotoBrief> briefs = new HashMap<>(ids.size() * 2);
+        for (Long id : ids) {
+            briefs.put(id, new PhotoBrief(0, null));
+        }
+        if (raw == null) {
+            return briefs;
+        }
+        raw.forEach((placeId, photos) -> {
+            if (placeId == null || photos == null || photos.isEmpty()) {
+                return;
+            }
+            // 顺序由 media 固定为 place_id ASC, id ASC，第一张就是 id 最小的那张，用它当封面
+            briefs.put(placeId, new PhotoBrief(photos.size(), photos.get(0).thumbUrl()));
+        });
+        return briefs;
+    }
+
+    /** @param count 照片张数，0 表示确实没有 @param coverUrl 封面的预签名地址，没有照片时为 null */
+    private record PhotoBrief(int count, String coverUrl) {
+    }
+
+    /* ---------- 查询条件 ---------- */
 
     /**
      * 条件三件事：软删过滤、年份区间、稳定排序。

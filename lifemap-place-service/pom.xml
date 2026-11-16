@@ -56,6 +56,18 @@
 			<artifactId>spring-cloud-starter-alibaba-nacos-config</artifactId>
 		</dependency>
 
+		<!-- B1：列表要带照片张数与封面，照片在 media 的库里，只能走内部接口问它要。
+		     Feign 的服务名发现靠 Nacos，负载均衡器必须一起引，缺了会在第一次调用时报
+		     "Load balancer does not contain an instance for the service" -->
+		<dependency>
+			<groupId>org.springframework.cloud</groupId>
+			<artifactId>spring-cloud-starter-openfeign</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.cloud</groupId>
+			<artifactId>spring-cloud-starter-loadbalancer</artifactId>
+		</dependency>
+
 		<dependency>
 			<groupId>org.flywaydb</groupId>
 			<artifactId>flyway-core</artifactId>
