@@ -6,6 +6,7 @@ import com.hc.lifemap.place.client.MediaPhotoClient;
 import com.hc.lifemap.place.client.MediaPhotoVO;
 import com.hc.lifemap.place.dto.PageResult;
 import com.hc.lifemap.place.dto.PlaceListItemVO;
+import com.hc.lifemap.place.dto.PlacePhotoVO;
 import com.hc.lifemap.place.entity.Place;
 import com.hc.lifemap.place.exception.BizException;
 import com.hc.lifemap.place.mapper.PlaceMapper;
@@ -29,6 +30,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -203,5 +205,78 @@ class PlaceQueryServiceTest {
 
         assertNotNull(newService().detail(1L).name());
         verify(mediaPhotoClient, never()).byPlaceIds(any());
+    }
+
+    /* ---------- B2：详情页照片列表 ---------- */
+
+    @Test
+    @DisplayName("照片列表：按 media 给的顺序透传，字段一一对应")
+    void photosPassthrough() {
+        when(placeMapper.selectById(1L)).thenReturn(place(1, "西湖"));
+        when(mediaPhotoClient.byPlaceIds(List.of(1L))).thenReturn(Map.of(
+                1L, List.of(photo(101, "u-101"), photo(102, "u-102"), photo(103, "u-103"))));
+
+        List<PlacePhotoVO> photos = newService().photos(1L);
+
+        assertEquals(3, photos.size());
+        assertEquals(101L, photos.get(0).id());
+        assertEquals("u-101", photos.get(0).thumbUrl());
+        assertEquals("https://s3/webp/101.webp", photos.get(0).webpUrl());
+        assertEquals(2048, photos.get(0).width());
+        assertEquals(1536, photos.get(0).height());
+    }
+
+    @Test
+    @DisplayName("media 没有这条的照片：空列表（不是 null，前端少一个判空分支）")
+    void photosEmptyWhenNone() {
+        when(placeMapper.selectById(1L)).thenReturn(place(1, "西湖"));
+        when(mediaPhotoClient.byPlaceIds(List.of(1L))).thenReturn(Map.of());
+
+        assertTrue(newService().photos(1L).isEmpty());
+    }
+
+    @Test
+    @DisplayName("media 返回 null（协议异常）：空列表，不 NPE")
+    void photosNullResponse() {
+        when(placeMapper.selectById(1L)).thenReturn(place(1, "西湖"));
+        when(mediaPhotoClient.byPlaceIds(List.of(1L))).thenReturn(null);
+
+        assertTrue(newService().photos(1L).isEmpty());
+    }
+
+    @Test
+    @DisplayName("地点不存在：10404，且不去问 media")
+    void photosOfMissingPlaceIs404() {
+        when(placeMapper.selectById(9L)).thenReturn(null);
+
+        BizException ex = assertThrows(BizException.class, () -> newService().photos(9L));
+
+        assertEquals(ErrorCode.NOT_FOUND, ex.errorCode());
+        verify(mediaPhotoClient, never()).byPlaceIds(any());
+    }
+
+    @Test
+    @DisplayName("软删的地点同样 10404：不能给已删除的记录供图")
+    void photosOfDeletedPlaceIs404() {
+        Place deleted = place(1, "西湖");
+        deleted.setDeletedAt(java.time.OffsetDateTime.now());
+        when(placeMapper.selectById(1L)).thenReturn(deleted);
+
+        BizException ex = assertThrows(BizException.class, () -> newService().photos(1L));
+
+        assertEquals(ErrorCode.NOT_FOUND, ex.errorCode());
+        verify(mediaPhotoClient, never()).byPlaceIds(any());
+    }
+
+    @Test
+    @DisplayName("media 挂了：抛 50000 而不是返回空列表——空列表的含义是'确实没有照片'")
+    void photosFailLoudlyWhenMediaDown() {
+        when(placeMapper.selectById(1L)).thenReturn(place(1, "西湖"));
+        when(mediaPhotoClient.byPlaceIds(any())).thenThrow(new RuntimeException("connection refused"));
+
+        BizException ex = assertThrows(BizException.class, () -> newService().photos(1L));
+
+        assertEquals(ErrorCode.INTERNAL_ERROR, ex.errorCode());
+        assertTrue(ex.getMessage().contains("照片服务"));
     }
 }

@@ -8,6 +8,7 @@ import com.hc.lifemap.place.client.MediaPhotoClient;
 import com.hc.lifemap.place.client.MediaPhotoVO;
 import com.hc.lifemap.place.dto.PageResult;
 import com.hc.lifemap.place.dto.PlaceListItemVO;
+import com.hc.lifemap.place.dto.PlacePhotoVO;
 import com.hc.lifemap.place.dto.PlaceVO;
 import com.hc.lifemap.place.entity.Place;
 import com.hc.lifemap.place.exception.BizException;
@@ -82,6 +83,39 @@ public class PlaceQueryService {
             throw new BizException(ErrorCode.NOT_FOUND, "地点不存在");
         }
         return PlaceVO.from(place);
+    }
+
+    /**
+     * 一条记录的全部照片（B2），顺序由 media 固定为 {@code id ASC}（上传顺序）。
+     *
+     * <p><b>为什么先查库再问 media</b>：地点不存在时应该 10404，而不是返回一个空数组 ——
+     * 前端拿到空数组会渲染"这条记录没有照片"，那是在说谎。</p>
+     *
+     * <p><b>media 不可用时不降级成空数组</b>：空数组是"确实没有照片"的语义，
+     * 拿它表示"没问到"会让用户以为照片丢了。这里抛 50000 + 一句人话，
+     * 前端据此显示可重试的错误块，而不是空态。</p>
+     */
+    public List<PlacePhotoVO> photos(long id) {
+        Place place = placeMapper.selectById(id);
+        if (place == null || place.getDeletedAt() != null) {
+            throw new BizException(ErrorCode.NOT_FOUND, "地点不存在");
+        }
+
+        Map<Long, List<MediaPhotoVO>> raw;
+        try {
+            raw = mediaPhotoClient.byPlaceIds(List.of(id));
+        } catch (RuntimeException ex) {
+            log.warn("拉取照片失败 placeId={} 原因={}", id, ex.getClass().getSimpleName());
+            throw new BizException(ErrorCode.INTERNAL_ERROR, "照片服务暂时不可用，请稍后重试");
+        }
+        if (raw == null) {
+            return List.of();
+        }
+        List<MediaPhotoVO> list = raw.get(id);
+        if (list == null || list.isEmpty()) {
+            return List.of();
+        }
+        return list.stream().map(PlacePhotoVO::from).toList();
     }
 
     /* ---------- 照片摘要 ---------- */

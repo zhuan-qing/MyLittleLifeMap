@@ -53,14 +53,17 @@ spring:
       # 故意没有 /internal/**：内部接口只给服务之间调（place↔media、place↔stats），
       # 从 8080 打进来应该 404，而不是被顺手转发出去。
       routes:
-        # 1) 照片（media-service）。必须排在 places 那条前面：
-        #    /api/places/1/photos 同时命中 /api/places/**，靠"更精确的断言先匹配"区分。
-        #    /api/places/*/photos 里的 * 只吃一个路径段，与 /api/places/** 不会双命中，
-        #    顺序只是第二层保险。
+        # 1) 照片的写操作走 media-service；必须排在 places 前面（/api/places/1/photos 与 /api/places/** 前缀重叠）。
+        #
+        # Method 谓词是 B2 加的，缺了它这条路会把 GET /api/places/{id}/photos 也吃掉 ——
+        # 而 media 只有 POST/DELETE，于是详情页拿照片永远是 405。加上之后 GET 落到下面的
+        # place 路由，由 place 编排 media 的内部接口再返回（同资源不同方法，语义才对）。
+        # media 只认 POST（上传）与 DELETE（删照片），这里就只放这两个。
         - id: media-service
           uri: lb://media-service
           predicates:
             - Path=/api/places/*/photos,/api/photos/**
+            - Method=POST,DELETE
         # 2) 地点、地理编码、登录、导出（place-service）。
         #    /api/login 与 /api/export 是精确路径，不用 /**：导出只有一个端点。
         - id: place-service

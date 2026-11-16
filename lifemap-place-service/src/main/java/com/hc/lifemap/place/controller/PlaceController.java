@@ -4,6 +4,7 @@ import com.hc.lifemap.common.api.ApiResponse;
 import com.hc.lifemap.place.dto.PageResult;
 import com.hc.lifemap.place.dto.PlaceCreateRequest;
 import com.hc.lifemap.place.dto.PlaceListItemVO;
+import com.hc.lifemap.place.dto.PlacePhotoVO;
 import com.hc.lifemap.place.dto.PlaceUpdateRequest;
 import com.hc.lifemap.place.dto.PlaceVO;
 import com.hc.lifemap.place.service.PlaceCommandService;
@@ -18,6 +19,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.util.List;
 
 /**
  * 地点 REST 入口：列表、详情、新增、修改、软删（P1 的 CRUD 到此收齐）。
@@ -60,6 +63,22 @@ public class PlaceController {
     @GetMapping("/{id}")
     public ApiResponse<PlaceVO> detail(@PathVariable long id) {
         return ApiResponse.ok(placeQueryService.detail(id));
+    }
+
+    /**
+     * 一条记录的全部照片（B2）：place 编排 media 的内部接口后透传给前端。
+     *
+     * <p><b>这个路径必须只走 GET</b>。网关把 {@code /api/places/*&#47;photos} 整段路由给
+     * media（上传是 POST 同一路径），所以网关那条路由加了 {@code Method=POST} 谓词 ——
+     * 否则 GET 会被 media 抢走并返回 405（B2 之前前端拿到的就是这个）。改路由要同时动
+     * {@code lifemap-gateway/src/main/resources/application.yaml} 与
+     * {@code deploy/nacos/GATEWAY/gateway.yaml}，然后重跑 {@code scripts/nacos-init.sh}。</p>
+     *
+     * <p>地点不存在时返回 10404 而不是空数组：空数组的含义是"这条没有照片"。</p>
+     */
+    @GetMapping("/{id}/photos")
+    public ApiResponse<List<PlacePhotoVO>> photos(@PathVariable long id) {
+        return ApiResponse.ok(placeQueryService.photos(id));
     }
 
     /**
