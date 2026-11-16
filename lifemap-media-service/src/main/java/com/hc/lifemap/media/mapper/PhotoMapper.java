@@ -4,7 +4,10 @@ import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.hc.lifemap.media.entity.Photo;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Update;
 
+import java.time.OffsetDateTime;
 import java.util.Collection;
 import java.util.List;
 
@@ -47,4 +50,46 @@ public interface PhotoMapper extends BaseMapper<Photo> {
                 .orderByAsc(Photo::getPlaceId)
                 .orderByAsc(Photo::getId));
     }
+
+    /**
+     * 某地点名下的全部照片，**含已软删的**（P6-T03 对账用）。
+     *
+     * <p>为什么不复用 {@link #selectByPlaceIds}：那个多一个 {@code deleted_at IS NULL}，
+     * 是给详情页用的口径。对账要的恰恰是"这个地点的所有对象"，已软删的行也可能留着对象
+     * （P2-T06 删对象失败时只记日志、不回滚），漏掉它们就等于永远清不掉那批残留。</p>
+     */
+    default List<Photo> selectByPlaceIdIncludingDeleted(long placeId) {
+        return selectList(Wrappers.<Photo>lambdaQuery()
+                .eq(Photo::getPlaceId, placeId)
+                .orderByAsc(Photo::getId));
+    }
+
+    /**
+     * 全部**有效**照片的三个 key（P6-T03 的孤儿判定基准），只取四列。
+     *
+     * <p>只用有效行做基准是有意的：一条已软删的记录不该再"占着"对象，否则照片删除时对象没删掉
+     * 的那些残留永远被这行记录保护着，扫描永远认为它们有用。宽限期由对象自身的写入时间兜，
+     * 不靠记录状态兜。</p>
+     */
+    default List<Photo> selectLiveKeys() {
+        return selectList(Wrappers.<Photo>lambdaQuery()
+                .select(Photo::getId, Photo::getObjectKey, Photo::getWebpKey, Photo::getThumbKey)
+                .isNull(Photo::getDeletedAt));
+    }
+
+    /**
+     * 把一个地点名下所有有效照片一次标记软删（P6-T03 对账用）。
+     *
+     * <p>写成一条 {@code UPDATE} 而不是"查出来再逐条 {@code updateById}"：一个地点可能有几十张
+     * 照片，逐条更新就是几十次往返，而且中途失败会留下"删了一半"的中间态。一条语句要么全标、
+     * 要么一行不动，跟 {@code PhotoCommandService} 里那条单张软删的条件一致
+     * （都带 {@code deleted_at IS NULL}，重复跑不会改动已删的行）。</p>
+     *
+     * @return 本次真正被标记的行数，已软删的不计
+     */
+    @Update("""
+            UPDATE photo SET deleted_at = #{deletedAt}
+            WHERE place_id = #{placeId} AND deleted_at IS NULL
+            """)
+    int softDeleteByPlaceId(@Param("placeId") long placeId, @Param("deletedAt") OffsetDateTime deletedAt);
 }

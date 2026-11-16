@@ -8,15 +8,19 @@ import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.S3Exception;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignRequest;
 
 import java.io.InputStream;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
- * 对象存储门面：存 / 取预签名地址 / 删 / 查存在，四件事。
+ * 对象存储门面：存 / 取预签名地址 / 删 / 查存在 / 列举，五件事。
  *
  * <p>桶是私有的，前端拿到的地址必须由后端签出来，不能自己拼 {@code endpoint + key}。
  * SDK 异常统一包成 {@link StorageException}，调用方不必认识 {@code S3Exception} 那一套。</p>
@@ -116,6 +120,42 @@ public class S3Storage {
         } catch (Exception e) {
             throw new StorageException("查询对象失败: " + key, e);
         }
+    }
+
+    /**
+     * 按前缀列出对象（P6-T03 的孤儿扫描用）：只回 key、最后修改时间、字节数，不回内容。
+     *
+     * <p>用 paginator 而不是自己处理 continuation token：S3 的 ListObjectsV2 一次最多 1000 个，
+     * 照片攒到几百张就有上千个对象，手写翻页很容易漏掉最后一页。</p>
+     *
+     * <p>只给元数据不给流，是为了让"列一遍桶"这件事稳在几 MB 内存里——真正占空间的是图片字节，
+     * 扫描阶段根本不需要读它们。</p>
+     *
+     * @param prefix 必须以 {@code /} 结尾，否则 {@code originals} 会把 {@code originals-bak/...}
+     *               一起列进来（前缀匹配是按字符串算的）
+     */
+    public List<StoredObject> list(String prefix) {
+        try {
+            List<StoredObject> objects = new ArrayList<>();
+            client.listObjectsV2Paginator(ListObjectsV2Request.builder()
+                            .bucket(properties.bucket())
+                            .prefix(prefix)
+                            .build())
+                    .contents()
+                    .forEach(object -> objects.add(
+                            new StoredObject(object.key(), object.lastModified(), object.size())));
+            return objects;
+        } catch (Exception e) {
+            throw new StorageException("列举对象失败: " + prefix, e);
+        }
+    }
+
+    /**
+     * 桶里一个对象的元数据。
+     *
+     * @param lastModified 服务端写入时间；对账靠它判断"是否已过 7 天宽限期"，缺了就当新对象不删
+     */
+    public record StoredObject(String key, Instant lastModified, Long size) {
     }
 
     /** 对象存储读写失败；上传链路（P2-T02）据此映射成 20501 对象存储读写失败。 */

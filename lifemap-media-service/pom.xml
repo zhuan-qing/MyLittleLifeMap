@@ -41,6 +41,17 @@
 			<artifactId>spring-cloud-starter-alibaba-nacos-config</artifactId>
 		</dependency>
 
+		<!-- P6-T03 对账要问 place「哪些地点删了、哪些事件还没消费」：place_event 在 place 库，
+		     按数据归属不能直连，只能走它 /internal 下的接口。方向与 place→media 相反，理由相同。 -->
+		<dependency>
+			<groupId>org.springframework.cloud</groupId>
+			<artifactId>spring-cloud-starter-openfeign</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.cloud</groupId>
+			<artifactId>spring-cloud-starter-loadbalancer</artifactId>
+		</dependency>
+
 		<!-- 持久层：photo 表读写（单表 CRUD 用 BaseMapper，暂不需要分页，故不引 jsqlparser） -->
 		<dependency>
 			<groupId>com.baomidou</groupId>

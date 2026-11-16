@@ -82,6 +82,15 @@ lifemap:
       origin-prefix: originals
       webp-prefix: webp
       thumb-prefix: thumbs
+  # 孤儿照片对账（P6-T03）：每日消费 place_event + 全量扫描桶里的无引用对象
+  reconcile:
+    # 六段式 cron：秒 分 时 日 月 周。放配置里是为了验收时能临时改成每分钟，不必重新打包
+    cron: "0 0 3 * * *"
+    # 没有任何有效记录引用的对象，写入超过这么多天才删。留出"发现删错、从导出包里找回来"的窗口；
+    # 验收 7 天边界时用 LIFEMAP_RECONCILE_GRACE_DAYS=0 起一次服务即可，不用改代码
+    grace-days: ${LIFEMAP_RECONCILE_GRACE_DAYS:7}
+    # 单轮最多消费多少条待处理事件：事件堆积时不会一口气把所有地点的清理压在同一轮里
+    batch-size: 500
 
 logging:
   pattern:
