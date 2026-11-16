@@ -14,6 +14,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -141,6 +142,10 @@ public class StatsService {
         Map<String, Integer> cityCounts = new TreeMap<>();
         Map<String, String> provinceNames = new HashMap<>();
         Map<String, String> cityNames = new HashMap<>();
+        // B3：最近一次到访。null 表示"这条记录的日期没拿到"（旧版 place 不返回该字段），
+        // 不能拿它去和日期比大小，否则整列会被一条 null 记录拖成 null。
+        Map<String, LocalDate> provinceLast = new HashMap<>();
+        Map<String, LocalDate> cityLast = new HashMap<>();
 
         for (RegionPageResponse.Region row : rows) {
             String adcode = row.adcode();
@@ -156,10 +161,28 @@ public class StatsService {
             cityCounts.merge(cityCode, 1, Integer::sum);
             rememberName(provinceNames, provinceCode, row.province());
             rememberName(cityNames, cityCode, row.city());
+            rememberLast(provinceLast, provinceCode, row.visitedOn());
+            rememberLast(cityLast, cityCode, row.visitedOn());
         }
 
-        return new StatsSnapshot(toLightups(provinceCounts, provinceNames),
-                toLightups(cityCounts, cityNames), placeCount);
+        return new StatsSnapshot(toLightups(provinceCounts, provinceNames, provinceLast),
+                toLightups(cityCounts, cityNames, cityLast), placeCount);
+    }
+
+    /**
+     * 记住最大的日期（B3）。
+     *
+     * <p>null 直接跳过：place 是老版本时不返回这个字段，把它当成"很早"或者"今天"都是错，
+     * 只能当"这条没贡献信息"。全部记录都没有日期时，结果自然是 null，前端据此留空。</p>
+     */
+    private static void rememberLast(Map<String, LocalDate> last, String code, LocalDate visitedOn) {
+        if (visitedOn == null) {
+            return;
+        }
+        LocalDate prev = last.get(code);
+        if (prev == null || visitedOn.isAfter(prev)) {
+            last.put(code, visitedOn);
+        }
     }
 
     /**
@@ -175,9 +198,12 @@ public class StatsService {
     }
 
     /** TreeMap 已经排好序，这里只做结构转换。 */
-    private static List<RegionLightup> toLightups(Map<String, Integer> counts, Map<String, String> names) {
+    private static List<RegionLightup> toLightups(Map<String, Integer> counts,
+                                                  Map<String, String> names,
+                                                  Map<String, LocalDate> last) {
         List<RegionLightup> lightups = new ArrayList<>(counts.size());
-        counts.forEach((code, count) -> lightups.add(new RegionLightup(code, names.getOrDefault(code, code), count)));
+        counts.forEach((code, count) -> lightups.add(new RegionLightup(
+                code, names.getOrDefault(code, code), count, last.get(code))));
         return List.copyOf(lightups);
     }
 

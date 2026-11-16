@@ -14,7 +14,7 @@ import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * 点亮结果的 Redis 缓存：key {@code lifemap:stats:lightup:v1}，TTL 5 分钟。
+ * 点亮结果的 Redis 缓存：key {@code lifemap:stats:lightup:v2}，TTL 5 分钟。
  *
  * <p><b>为什么不主动失效</b>（dev_doc §9.4 T03 的取舍）：单用户场景下，新增/删除地点后
  * 最多 5 分钟才反映到点亮图上，用户完全能接受；为此让 place 在写路径上回调 stats
@@ -33,8 +33,14 @@ public class LightupCache {
 
     private static final Logger log = LoggerFactory.getLogger(LightupCache.class);
 
-    /** 口径变了就换版本号，别改 key 的其他部分。 */
-    private static final String KEY_VERSION = "v1";
+    /**
+     * 口径变了就换版本号，别改 key 的其他部分。
+     *
+     * <p>v1 → v2：B3 给 {@link com.hc.lifemap.stats.dto.RegionLightup} 加了 {@code lastVisitedOn}。
+     * 旧缓存里没有这个字段，反序列化出来会是 null —— 不报错，但"最近一次到访"会整列为空，
+     * 而且看起来像是功能没做。换版本号让旧值直接作废，比写清理脚本省事。</p>
+     */
+    private static final String KEY_VERSION = "v2";
 
     private final StringRedisTemplate redis;
     private final ObjectMapper objectMapper;

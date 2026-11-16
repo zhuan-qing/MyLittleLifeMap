@@ -15,6 +15,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -51,8 +52,8 @@ class StatsServiceTest {
     @DisplayName("缓存命中：不碰 place，直接用缓存里的快照")
     void shouldUseCachedSnapshot() {
         StatsSnapshot cached = new StatsSnapshot(
-                List.of(new RegionLightup("330000", "浙江省", 4)),
-                List.of(new RegionLightup("330100", "杭州市", 3), new RegionLightup("330200", "宁波市", 1)),
+                List.of(new RegionLightup("330000", "浙江省", 4, null)),
+                List.of(new RegionLightup("330100", "杭州市", 3, null), new RegionLightup("330200", "宁波市", 1, null)),
                 4);
         when(cache.get()).thenReturn(Optional.of(cached));
 
@@ -101,10 +102,10 @@ class StatsServiceTest {
 
         StatsSnapshot snapshot = statsService.snapshot();
 
-        assertThat(snapshot.provinces()).containsExactly(new RegionLightup("330000", "浙江省", 4));
+        assertThat(snapshot.provinces()).containsExactly(new RegionLightup("330000", "浙江省", 4, null));
         assertThat(snapshot.cities()).containsExactly(
-                new RegionLightup("330100", "杭州市", 3),
-                new RegionLightup("330200", "宁波市", 1));
+                new RegionLightup("330100", "杭州市", 3, null),
+                new RegionLightup("330200", "宁波市", 1, null));
         assertThat(snapshot.placeCount()).isEqualTo(4);
     }
 
@@ -117,7 +118,7 @@ class StatsServiceTest {
 
         StatsSnapshot snapshot = statsService.snapshot();
 
-        assertThat(snapshot.provinces()).containsExactly(new RegionLightup("330000", "浙江省", 1));
+        assertThat(snapshot.provinces()).containsExactly(new RegionLightup("330000", "浙江省", 1, null));
         assertThat(snapshot.placeCount()).isEqualTo(2);
     }
 
@@ -144,8 +145,8 @@ class StatsServiceTest {
 
         assertThat(snapshot.placeCount()).isEqualTo(3);
         assertThat(snapshot.provinces()).containsExactly(
-                new RegionLightup("110000", "北京市", 1),
-                new RegionLightup("330000", "浙江省", 2));
+                new RegionLightup("110000", "北京市", 1, null),
+                new RegionLightup("330000", "浙江省", 2, null));
         assertThat(snapshot.cities()).hasSize(2);
     }
 
@@ -158,8 +159,8 @@ class StatsServiceTest {
 
         StatsSnapshot snapshot = statsService.snapshot();
 
-        assertThat(snapshot.provinces()).containsExactly(new RegionLightup("330000", "浙江省", 2));
-        assertThat(snapshot.cities()).containsExactly(new RegionLightup("330100", "杭州市", 2));
+        assertThat(snapshot.provinces()).containsExactly(new RegionLightup("330000", "浙江省", 2, null));
+        assertThat(snapshot.cities()).containsExactly(new RegionLightup("330100", "杭州市", 2, null));
     }
 
     @Test
@@ -173,6 +174,69 @@ class StatsServiceTest {
                 .hasMessageContaining("服务内部错误");
         // 失败不写缓存：否则这 5 分钟里每次请求都拿到一份「空成功」
         verify(cache, never()).put(any(StatsSnapshot.class));
+    }
+
+    /* ---------- B3：最近一次到访 ---------- */
+
+    @Test
+    @DisplayName("B3：同市多条记录取最晚的那天，省市两级各自算")
+    void shouldTakeLatestVisitPerRegion() {
+        givenPages(Map.of(1, page(4,
+                region("330106", "浙江省", "杭州市", "2024-04-06"),
+                region("330108", "浙江省", "杭州市", "2026-10-03"),
+                region("330110", "浙江省", "杭州市", "2025-01-15"),
+                region("330203", "浙江省", "宁波市", "2023-08-01"))));
+
+        StatsSnapshot snapshot = statsService.snapshot();
+
+        // 省：max(四条) = 2026-10-03
+        assertThat(snapshot.provinces()).containsExactly(
+                new RegionLightup("330000", "浙江省", 4, LocalDate.of(2026, 10, 3)));
+        // 市：杭州 max(三条) = 2026-10-03，宁波只有一条
+        assertThat(snapshot.cities()).containsExactly(
+                new RegionLightup("330100", "杭州市", 3, LocalDate.of(2026, 10, 3)),
+                new RegionLightup("330200", "宁波市", 1, LocalDate.of(2023, 8, 1)));
+    }
+
+    @Test
+    @DisplayName("B3：缺日期的记录不参与比较，也不会把已有结果冲成 null")
+    void shouldIgnoreNullDates() {
+        givenPages(Map.of(1, page(3,
+                region("330106", "浙江省", "杭州市", "2024-04-06"),
+                region("330108", "浙江省", "杭州市", null),
+                region("330110", "浙江省", "杭州市", null))));
+
+        StatsSnapshot snapshot = statsService.snapshot();
+
+        assertThat(snapshot.provinces()).containsExactly(
+                new RegionLightup("330000", "浙江省", 3, LocalDate.of(2024, 4, 6)));
+        assertThat(snapshot.cities()).containsExactly(
+                new RegionLightup("330100", "杭州市", 3, LocalDate.of(2024, 4, 6)));
+    }
+
+    @Test
+    @DisplayName("B3：全都拿不到日期时为 null（前端据此留空，而不是显示 1970）")
+    void shouldYieldNullWhenNoDates() {
+        givenPages(Map.of(1, page(1, region("330106", "浙江省", "杭州市", null))));
+
+        StatsSnapshot snapshot = statsService.snapshot();
+
+        assertThat(snapshot.provinces().get(0).lastVisitedOn()).isNull();
+        assertThat(snapshot.cities().get(0).lastVisitedOn()).isNull();
+    }
+
+    @Test
+    @DisplayName("B3：没有 adcode 的记录不参与聚合，也不贡献日期")
+    void adcodeLessRowDoesNotAffectLast() {
+        givenPages(Map.of(1, page(2,
+                region("330106", "浙江省", "杭州市", "2024-04-06"),
+                region(null, null, null, "2026-12-31"))));
+
+        StatsSnapshot snapshot = statsService.snapshot();
+
+        assertThat(snapshot.provinces()).containsExactly(
+                new RegionLightup("330000", "浙江省", 1, LocalDate.of(2024, 4, 6)));
+        assertThat(snapshot.placeCount()).isEqualTo(2);
     }
 
     /** 按页码造响应；未声明的页码一律返回空页，模拟「翻过头了」。 */
@@ -193,6 +257,10 @@ class StatsServiceTest {
     }
 
     private static Region region(String adcode, String province, String city) {
-        return new Region(adcode, province, city);
+        return new Region(adcode, province, city, null);
+    }
+
+    private static Region region(String adcode, String province, String city, String visitedOn) {
+        return new Region(adcode, province, city, visitedOn == null ? null : LocalDate.parse(visitedOn));
     }
 }

@@ -1,5 +1,8 @@
 package com.hc.lifemap.stats.dto;
 
+import com.fasterxml.jackson.annotation.JsonFormat;
+
+import java.time.LocalDate;
 import java.util.List;
 
 /**
@@ -14,11 +17,16 @@ import java.util.List;
 public record RegionPageResponse(List<Region> regions, long total) {
 
     /**
-     * @param adcode   6 位行政区划代码，可能为 null（手填地点没补 adcode）
-     * @param province 省名，可能为 null
-     * @param city     市名，可能为 null
+     * @param adcode    6 位行政区划代码，可能为 null（手填地点没补 adcode）
+     * @param province  省名，可能为 null
+     * @param city      市名，可能为 null
+     * @param visitedOn 到访日期（B3 加的），聚合"最近一次到访"用；旧版 place 不返回时为 null
      */
-    public record Region(String adcode, String province, String city) {
+    public record Region(
+            String adcode,
+            String province,
+            String city,
+            @JsonFormat(pattern = "yyyy-MM-dd") LocalDate visitedOn) {
     }
 
     /** 空页判定：翻页循环的终止条件，越界页与空库都靠它收尾。 */

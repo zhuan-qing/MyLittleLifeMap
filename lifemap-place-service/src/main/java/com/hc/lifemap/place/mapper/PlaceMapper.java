@@ -9,6 +9,7 @@ import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
+import java.time.LocalDate;
 import java.util.List;
 
 /**
@@ -49,9 +50,12 @@ public interface PlaceMapper extends BaseMapper<Place> {
      *
      * <p>按 id 排序而不是 adcode：翻页要求排序键唯一。adcode 大量重复，
      * 同值行在 PG 里顺序不保证稳定，LIMIT/OFFSET 会漏行或重复行。</p>
+     *
+     * <p>{@code visited_on} 是 B3 加的：stats 用它算每个省市的「最近一次到访」。
+     * 有索引 {@code idx_place_visited_on}，但这里不按它排序（排序键仍得是唯一键）。</p>
      */
     @Select("""
-            SELECT adcode, province, city FROM place
+            SELECT adcode, province, city, visited_on FROM place
             WHERE deleted_at IS NULL
             ORDER BY id
             LIMIT #{limit} OFFSET #{offset}
@@ -59,7 +63,8 @@ public interface PlaceMapper extends BaseMapper<Place> {
     @ConstructorArgs({
             @Arg(column = "adcode", javaType = String.class),
             @Arg(column = "province", javaType = String.class),
-            @Arg(column = "city", javaType = String.class)
+            @Arg(column = "city", javaType = String.class),
+            @Arg(column = "visited_on", javaType = LocalDate.class)
     })
     List<RegionRow> selectRegionRows(@Param("limit") int limit, @Param("offset") int offset);
 
