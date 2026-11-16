@@ -271,14 +271,258 @@ if [[ "$(curl -s -o /dev/null -w '%{http_code}' "${STATS_BASE}/actuator/health" 
 
   # 缓存确实写进去了：TTL 不该超过 300 秒
   ttl="$(docker compose exec -T redis redis-cli -a "${REDIS_PASSWORD}" --no-auth-warning \
-        -n 1 TTL lifemap:stats:lightup:v1 2>/dev/null | tr -d '\r')"
+        -n 1 TTL lifemap:stats:lightup:v2 2>/dev/null | tr -d '\r')"
   if [[ "${ttl}" =~ ^[0-9]+$ ]] && [ "${ttl}" -le 300 ]; then
-    ok "点亮缓存 TTL=${ttl}s（key lifemap:stats:lightup:v1）"
+    ok "点亮缓存 TTL=${ttl}s（key lifemap:stats:lightup:v2）"
   else
     warn "点亮缓存未命中或不可读（TTL=${ttl}）：可能刚过期，或 Redis 降级中"
   fi
 else
   info "stats :${STATS_PORT:-8083} 未启动，跳过统计检查"
+fi
+
+# ---------------------------------------------------------------- 打卡全链路
+# §10-3/4 的可脚本化部分：建点 → 传 3 张图 → 详情照片（place 编排 media）→ 年份筛选。
+# 这一段会真的写数据，收尾在 §12 里删掉并触发对账清理，跑完不留垃圾。
+section "10. 打卡全链路（建点 → 传图 → 详情 → 年份筛选）"
+PLACE_BASE="http://127.0.0.1:${PLACE_PORT:-8081}"
+FIXTURE="scripts/fixtures/smoke.png"
+place_id=""
+photo_count=0
+smoke_name=""
+
+# 后面的检查都要登录。section 8 没跑到（网关没起）或没取到 token 时，这里补一次
+if [[ -z "${token:-}" && -n "${LIFEMAP_INIT_PASSWORD:-}" ]]; then
+  token="$(curl -s -X POST "${GW_BASE}/api/login" -H 'Content-Type: application/json' \
+    -d "{\"password\":\"${LIFEMAP_INIT_PASSWORD}\"}" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
+fi
+
+if [[ -n "${token:-}" && -f "${FIXTURE}" ]]; then
+  smoke_name="smoke-$(date +%s)"
+  today="$(date +%Y-%m-%d)"
+  created="$(curl -s -X POST "${GW_BASE}/api/places" -H "Authorization: Bearer ${token}" \
+    -H 'Content-Type: application/json' \
+    -d "{\"name\":\"${smoke_name}\",\"lng\":120.148871,\"lat\":30.247482,\"adcode\":\"330106\",\"province\":\"浙江省\",\"city\":\"杭州市\",\"visitedOn\":\"${today}\",\"rating\":5}")"
+  place_id="$(printf '%s' "${created}" | sed -n 's/.*"id":\([0-9]*\).*/\1/p' | head -n1)"
+
+  if [[ -n "${place_id}" ]]; then
+    ok "POST /api/places 建点成功（id=${place_id}）"
+
+    # §10-2 的服务端一半：高德代理要能给出候选（界面上的选点交互只能人工验）
+    geo="$(curl -s -H "Authorization: Bearer ${token}" \
+      "${GW_BASE}/api/geo/search?keywords=%E8%A5%BF%E6%B9%96&page=1")"
+    if printf '%s' "${geo}" | grep -q '"adcode"'; then
+      ok "高德搜索代理返回候选（keywords=西湖）"
+    else
+      warn "高德搜索没候选（key 未配或额度用尽）: $(printf '%s' "${geo}" | head -c 120)"
+    fi
+
+    # 一次 3 张，正好是单次上限；media 要落 9 个对象（每张 原图/webp/缩略图）
+    uploaded="$(curl -s -X POST "${GW_BASE}/api/places/${place_id}/photos" \
+      -H "Authorization: Bearer ${token}" \
+      -F "files=@${FIXTURE};type=image/png" \
+      -F "files=@${FIXTURE};type=image/png" \
+      -F "files=@${FIXTURE};type=image/png")"
+    photo_count="$(printf '%s' "${uploaded}" | grep -o '"id":' | wc -l | tr -d ' ')"
+    if [ "${photo_count}" = "3" ]; then
+      ok "上传 3 张 → media 返回 3 条记录"
+    else
+      bad "上传 3 张只回了 ${photo_count} 条: $(printf '%s' "${uploaded}" | head -c 160)"
+    fi
+
+    # 签名地址必须能直接取到字节（桶是私有的，前端不拼路径）
+    thumb="$(printf '%s' "${uploaded}" | sed -n 's/.*"thumbUrl":"\([^"]*\)".*/\1/p' | head -n1)"
+    if [[ -n "${thumb}" ]] && [ "$(curl -s -o /dev/null -w '%{http_code}' "${thumb}")" = "200" ]; then
+      ok "缩略图签名地址可取（200）"
+    else
+      bad "缩略图签名地址取不到（${thumb:0:60}）"
+    fi
+
+    # 详情照片：这条走 place 编排 media 的内部接口，是 §10-3"详情右栏"的服务端一半
+    photos="$(curl -s -H "Authorization: Bearer ${token}" "${GW_BASE}/api/places/${place_id}/photos")"
+    detail_count="$(printf '%s' "${photos}" | grep -o '"thumbUrl"' | wc -l | tr -d ' ')"
+    if [ "${detail_count}" = "3" ]; then
+      ok "详情照片接口返回 3 条（place 编排 media）"
+    else
+      bad "详情照片接口返回 ${detail_count} 条: $(printf '%s' "${photos}" | head -c 160)"
+    fi
+
+    # 年份筛选（§10-4）：今天刚建的点，按今年筛必须能看到
+    year="$(date +%Y)"
+    filtered="$(curl -s -H "Authorization: Bearer ${token}" "${GW_BASE}/api/places?year=${year}&page=1&size=50")"
+    if printf '%s' "${filtered}" | grep -q "\"${smoke_name}\""; then
+      ok "年份筛选 ${year} 命中刚建的点"
+    else
+      bad "年份筛选 ${year} 没命中 ${smoke_name}"
+    fi
+  else
+    bad "建点失败: $(printf '%s' "${created}" | head -c 160)"
+  fi
+else
+  info "缺 token 或测试图（${FIXTURE}），跳过打卡链路"
+fi
+
+# ---------------------------------------------------------------- 导出 zip
+# §10-7：解压后 JSON 可读、原图能打开。这里只看结构与数量——"人眼能看"由人工验收负责。
+section "11. 导出 zip（§10-7）"
+if [[ -n "${token:-}" ]]; then
+  zipfile="$(mktemp)"; headers="$(mktemp)"
+  # 先记下导出**之前**的列表总数：单用户库也可能有人同时在界面里打卡，
+  # 导出之后再查 total 会把这个窗口里的新增算进来，白白失败一次
+  total_before="$(curl -s -H "Authorization: Bearer ${token}" "${GW_BASE}/api/places?page=1&size=1" \
+    | sed -n 's/.*"total":\([0-9]*\).*/\1/p' | head -n1)"
+  export_code="$(curl -s -D "${headers}" -o "${zipfile}" -w '%{http_code}' \
+    -H "Authorization: Bearer ${token}" "${GW_BASE}/api/export")"
+  ctype="$(tr -d '\r' < "${headers}" | sed -n 's/^[Cc]ontent-[Tt]ype: *//p' | head -n1)"
+  if [ "${export_code}" = "200" ] && printf '%s' "${ctype}" | grep -qi 'application/zip'; then
+    ok "GET /api/export → 200 + ${ctype}"
+  else
+    bad "导出失败：${export_code} ${ctype} $(head -c 160 "${zipfile}" 2>/dev/null)"
+  fi
+
+  if command -v unzip >/dev/null 2>&1 && unzip -l "${zipfile}" >/dev/null 2>&1; then
+    entries="$(unzip -Z1 "${zipfile}" 2>/dev/null | wc -l | tr -d ' ')"
+    manifest="$(unzip -p "${zipfile}" place.json 2>/dev/null || true)"
+    if [[ -n "${manifest}" ]]; then
+      ok "包里 place.json 可读（${entries} 个条目）"
+      # 清单是 Jackson 的默认缩进格式，冒号前有个空格："places" : 3 —— 正则里要留出它
+      m_places="$(printf '%s' "${manifest}" | sed -n 's/.*"places" *: *\([0-9]*\).*/\1/p' | head -n1)"
+      m_photos="$(printf '%s' "${manifest}" | sed -n 's/.*"photos" *: *\([0-9]*\).*/\1/p' | head -n1)"
+      # 用"导出前的 total"做基准、判 >= 而不是 ==：导出到查询之间可能有并发新增，
+      # 那种情况下清单只会更全，不该判失败（严格相等的那次比对见 P6-T02 的验收记录）
+      if [[ -n "${m_places}" && -n "${total_before}" && "${m_places}" -ge "${total_before}" ]]; then
+        ok "清单 places=${m_places} ≥ 导出前列表 total=${total_before}"
+      else
+        bad "清单 places=${m_places:-空} 少于导出前列表 total=${total_before:-空}"
+      fi
+      missing="$(printf '%s' "${manifest}" | sed -n 's/.*"missingPhotos" *: *\([0-9]*\).*/\1/p' | head -n1)"
+      if [ "${missing:-1}" = "0" ]; then
+        ok "清单 missingPhotos=0（每张原图都写进了包）"
+      else
+        bad "清单 missingPhotos=${missing:-空}，有照片没打进包"
+      fi
+      # 刚建的那个点必须在清单里：这是"打卡的数据真能带走"的最小证据
+      if [[ -n "${smoke_name}" ]] && printf '%s' "${manifest}" | grep -q "\"${smoke_name}\""; then
+        ok "清单里能查到刚建的 ${smoke_name}"
+      else
+        bad "清单里没有刚建的 ${smoke_name:-<未建点>}"
+      fi
+      if [[ -n "${m_photos}" ]] && [ "${m_photos}" -ge "${photo_count}" ]; then
+        ok "清单 photos=${m_photos}（不少于本次上传的 ${photo_count} 张）"
+      else
+        bad "清单 photos=${m_photos:-空} 少于本次上传的 ${photo_count} 张"
+      fi
+    else
+      bad "包里没有可读的 place.json"
+    fi
+  else
+    bad "导出件不是合法 zip"
+  fi
+  # 两个临时文件留在 %TEMP% 里由系统清理：直接 rm 会被本机的 safe-delete 拦下（路径带盘符）
+else
+  info "缺 token，跳过导出"
+fi
+
+# ---------------------------------------------------------------- 删除 → 对账
+section "12. 删除地点 → 对账清理（§10-6）"
+if [[ -n "${token:-}" && -n "${place_id}" ]]; then
+  curl -s -o /dev/null -X DELETE "${GW_BASE}/api/places/${place_id}" -H "Authorization: Bearer ${token}"
+
+  pending="$(curl -s "${PLACE_BASE}/internal/place-events/pending?limit=100")"
+  if printf '%s' "${pending}" | grep -q "\"placeId\":${place_id}"; then
+    ok "删除后 place_event 里出现该地点的待处理事件"
+  else
+    bad "删除后没有待处理事件: $(printf '%s' "${pending}" | head -c 160)"
+  fi
+
+  report="$(curl -s -X POST "${MEDIA_BASE}/internal/reconcile/run")"
+  acked="$(printf '%s' "${report}" | sed -n 's/.*"eventsAcked":\([0-9]*\).*/\1/p')"
+  failures="$(printf '%s' "${report}" | sed -n 's/.*"failures":\([0-9]*\).*/\1/p')"
+  if [[ "${acked:-0}" -ge 1 && "${failures:-1}" = "0" ]]; then
+    ok "对账一轮：回执 ${acked} 条事件，失败 0"
+  else
+    bad "对账结果异常: $(printf '%s' "${report}" | head -c 200)"
+  fi
+
+  left="$(docker compose exec -T postgres psql -U "${POSTGRES_USER}" -d media_db -tAc \
+    "select count(*) from photo where place_id=${place_id} and deleted_at is null" 2>/dev/null | tr -d '\r ')"
+  if [ "${left}" = "0" ]; then
+    ok "该地点的照片记录已全部软删"
+  else
+    bad "该地点仍有 ${left} 行照片未软删"
+  fi
+
+  # 对象真的没了：拿一行 object_key 去 mc stat，删掉的应当查不到
+  gone_key="$(docker compose exec -T postgres psql -U "${POSTGRES_USER}" -d media_db -tAc \
+    "select object_key from photo where place_id=${place_id} limit 1" 2>/dev/null | tr -d '\r ')"
+  if [[ -n "${gone_key}" ]] && ! docker compose exec -T s3cli mc stat "local/${RUSTFS_BUCKET}/${gone_key}" >/dev/null 2>&1; then
+    ok "对象已从桶里删除（${gone_key}）"
+  else
+    bad "对象仍在桶里: ${gone_key:-取不到 key}"
+  fi
+
+  # 7 天宽限（§10-6 的另一半）：库里没有记录的孤儿对象，刚写进来的不许删
+  probe="originals/smoke/orphan-$(date +%s).txt"
+  docker compose exec -T s3cli sh -c \
+    "printf 'smoke orphan probe' > /tmp/probe && mc cp /tmp/probe local/${RUSTFS_BUCKET}/${probe}" >/dev/null 2>&1
+  report2="$(curl -s -X POST "${MEDIA_BASE}/internal/reconcile/run")"
+  removed="$(printf '%s' "${report2}" | sed -n 's/.*"orphansRemoved":\([0-9]*\).*/\1/p')"
+  if [ "${removed:-x}" = "0" ] && docker compose exec -T s3cli mc stat "local/${RUSTFS_BUCKET}/${probe}" >/dev/null 2>&1; then
+    ok "新写入的孤儿对象没被删（7 天宽限期生效）"
+  else
+    bad "孤儿对象宽限期没生效（orphansRemoved=${removed:-空}）"
+  fi
+  docker compose exec -T s3cli mc rm "local/${RUSTFS_BUCKET}/${probe}" >/dev/null 2>&1
+
+  # 内部接口不能从网关打进来：/internal/** 不在路由表里
+  if [ "$(curl -s -o /dev/null -w '%{http_code}' -X POST "${GW_BASE}/internal/reconcile/run")" = "404" ]; then
+    ok "对账入口不被网关路由（/internal/** → 404）"
+  else
+    bad "/internal/reconcile/run 能从网关打进来"
+  fi
+else
+  info "缺 token 或没有建成的测试地点，跳过对账检查"
+fi
+
+# ---------------------------------------------------------------- traceId 贯通
+# P6-T04 的可脚本化部分：响应头/响应体是同一个号；三个服务的日志能按这个号搜到。
+# 日志那一段只 WARN 不 FAIL：日志落在哪个文件取决于服务怎么起的（IDE 控制台就没有文件）。
+section "13. traceId 贯通（§10 全流程的排查前提）"
+trace_id="smoke$(date +%s)"
+# 带 token 时走正常路径（place 的 ApiResponseAdvice 回填）；没有 token 时 401 也带 traceId
+# （网关的 ApiResponseWriter 会把自己的号写进响应体），所以两种都不影响这条断言
+if [[ -n "${token:-}" ]]; then
+  trace_resp="$(curl -s -H "Authorization: Bearer ${token}" -H "X-Trace-Id: ${trace_id}" \
+    "${GW_BASE}/api/places?page=1" 2>/dev/null || true)"
+else
+  trace_resp="$(curl -s -H "X-Trace-Id: ${trace_id}" "${GW_BASE}/api/places?page=1" 2>/dev/null || true)"
+fi
+if printf '%s' "${trace_resp}" | grep -q "\"traceId\":\"${trace_id}\""; then
+  ok "网关认下客户端带来的 X-Trace-Id，并回填进响应体"
+else
+  warn "响应体里的 traceId 不是 ${trace_id}: $(printf '%s' "${trace_resp}" | head -c 120)"
+fi
+
+if [[ -n "${token:-}" ]]; then
+  # 让 place 与 media 各留一行日志：一个故意不合法的请求 + 一次注定被拒的上传
+  curl -s -o /dev/null -X POST "${GW_BASE}/api/places" -H "Authorization: Bearer ${token}" \
+    -H "X-Trace-Id: ${trace_id}" -H 'Content-Type: application/json' -d '{"name":""}'
+  fake="$(mktemp)"; printf 'not an image' > "${fake}"
+  curl -s -o /dev/null -X POST "${GW_BASE}/api/places/1/photos" -H "Authorization: Bearer ${token}" \
+    -H "X-Trace-Id: ${trace_id}" -F "files=@$(cygpath -m "${fake}" 2>/dev/null || printf '%s' "${fake}");type=image/png"
+  # fake 同样留在 %TEMP%，交给系统清理
+  sleep 1
+
+  for svc in gateway place media; do
+    hits="$(grep -a -h "${trace_id}" logs/${svc}*.log 2>/dev/null | wc -l | tr -d ' ')"
+    if [ "${hits}" -gt 0 ]; then
+      ok "${svc} 日志里能按 traceId 搜到（${hits} 行）"
+    else
+      warn "${svc} 日志里没搜到 ${trace_id}（服务可能起在 IDE 控制台，日志不落 logs/）"
+    fi
+  done
+else
+  info "缺 token，跳过 traceId 日志检查"
 fi
 
 # ---------------------------------------------------------------- 汇总
