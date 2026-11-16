@@ -136,6 +136,15 @@ services:
     environment:
       # mc 认 MC_HOST_<别名>，省掉每次 mc alias set
       MC_HOST_local: "http://${RUSTFS_ACCESS_KEY:-lifemap}:${RUSTFS_SECRET_KEY:-lifemap_dev_2026}@rustfs:9000"
+    volumes:
+      # 备份落点（P7-T02）：宿主目录挂成容器里的 /backup，mc mirror 才有地方写。
+      # 宿主机没装 mc，镜像同步只能在容器里跑，所以这个挂载是备份的前置条件。
+      # 换盘只改 .env 的 LIFEMAP_BACKUP_DIR，脚本与 compose 读的是同一个变量。
+      - type: bind
+        source: ${LIFEMAP_BACKUP_DIR:-D:/lifemap-backup}
+        target: /backup
+        bind:
+          create_host_path: true
     mem_limit: 32m
     logging: *default-logging
     networks: [lifemap-net]
