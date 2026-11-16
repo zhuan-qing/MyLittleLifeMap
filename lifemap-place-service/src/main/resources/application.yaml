@@ -6,6 +6,12 @@ server:
 spring:
   application:
     name: place-service
+  # GET /api/export 返回 StreamingResponseBody，走的是 Servlet 异步请求。
+  # 不设这一项时容器默认 30s 就掐断：导 500 张照片必然超过，表现为"下载到一半连接被重置"。
+  # 30 分钟是给慢盘的余量；真跑满了说明 media 或对象存储出问题了。
+  mvc:
+    async:
+      request-timeout: 30m
   config:
     import:
       - optional:nacos:place-service.yaml?group=PLACE&refreshEnabled=true

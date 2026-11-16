@@ -27,11 +27,20 @@ spring:
           predicates:
             - Path=/api/places/*/photos,/api/photos/**
             - Method=POST,DELETE
-        # 地点、地理编码、登录、导出走 place-service
+        # 地点、地理编码、登录走 place-service
+        # （/api/export 单独一条，见下：它需要一条长得多的响应超时）
         - id: place-service
           uri: lb://place-service
           predicates:
-            - Path=/api/places/**,/api/geo/**,/api/login,/api/export
+            - Path=/api/places/**,/api/geo/**,/api/login
+        # 全量导出：500 张原图推到客户端可能跑几分钟，全局 10s 的响应超时会把它掐断。
+        # metadata 的 response-timeout 只对这条路由生效，单位毫秒（30 分钟）。
+        - id: place-export
+          uri: lb://place-service
+          predicates:
+            - Path=/api/export
+          metadata:
+            response-timeout: 1800000
         # 统计与点亮走 stats-service
         - id: stats-service
           uri: lb://stats-service

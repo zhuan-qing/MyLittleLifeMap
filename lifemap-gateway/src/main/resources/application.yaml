@@ -64,13 +64,24 @@ spring:
           predicates:
             - Path=/api/places/*/photos,/api/photos/**
             - Method=POST,DELETE
-        # 2) 地点、地理编码、登录、导出（place-service）。
-        #    /api/login 与 /api/export 是精确路径，不用 /**：导出只有一个端点。
+        # 2) 地点、地理编码、登录（place-service）。
+        #    /api/login 是精确路径，不用 /**：登录只有一个端点。
         - id: place-service
           uri: lb://place-service
           predicates:
-            - Path=/api/places/**,/api/geo/**,/api/login,/api/export
-        # 3) 统计与点亮（stats-service）
+            - Path=/api/places/**,/api/geo/**,/api/login
+        # 3) 全量导出单独一条路由：它要把 500 张原图推到客户端，可能跑几分钟，
+        #    而全局 httpclient.response-timeout 是 10s（给普通 JSON 接口定的）。
+        #    metadata 里的 response-timeout 只对这条路由生效，单位毫秒。
+        #    注意 predicates 里别再写 /api/export —— 两条都匹配时以 id 靠前的为准，
+        #    留着只会让"到底走哪条"变成需要推理的事。
+        - id: place-export
+          uri: lb://place-service
+          predicates:
+            - Path=/api/export
+          metadata:
+            response-timeout: 1800000
+        # 4) 统计与点亮（stats-service）
         - id: stats-service
           uri: lb://stats-service
           predicates:

@@ -16,6 +16,7 @@ import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
 import java.io.InputStream;
+import java.time.OffsetDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -82,6 +83,33 @@ public class InternalPhotoController {
         return ResponseEntity.ok()
                 .contentType(MediaType.APPLICATION_OCTET_STREAM)
                 .body(body);
+    }
+
+    /**
+     * 全部有效照片的清单（P6-T02 导出用）：只给 {@code objectKey} 与元数据，不给签名 URL。
+     *
+     * <p>为什么不复用 {@code /by-place-ids}：那个接口面向详情页，给的是可直接渲染的签名地址，
+     * 恰好把导出最需要的 {@code objectKey} 藏了起来；而导出要的是"key，然后自己去 stream 取字节"。
+     * 两个消费者口径不同，就分成两个接口，别把公开契约改成"顺带吐内部 key"。</p>
+     *
+     * <p>不分页：见 {@code PhotoMapper.selectAllForExport} 的说明，元数据量级很小。</p>
+     */
+    @GetMapping("/all")
+    public List<ExportPhoto> all() {
+        return photoMapper.selectAllForExport().stream().map(ExportPhoto::from).toList();
+    }
+
+    /**
+     * 导出清单的一行。{@code objectKey} 是原图在桶里的 key，{@code bytes} 是原图字节数，
+     * 两个字段都只在内网流动（网关没有 {@code /internal/**} 路由）。
+     */
+    public record ExportPhoto(Long id, Long placeId, String objectKey, Integer width, Integer height,
+                              Long bytes, OffsetDateTime takenAt) {
+
+        static ExportPhoto from(Photo photo) {
+            return new ExportPhoto(photo.getId(), photo.getPlaceId(), photo.getObjectKey(),
+                    photo.getWidth(), photo.getHeight(), photo.getBytes(), photo.getTakenAt());
+        }
     }
 
     private PhotoVO toVo(Photo photo) {

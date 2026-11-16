@@ -30,4 +30,21 @@ public interface PhotoMapper extends BaseMapper<Photo> {
                 .orderByAsc(Photo::getPlaceId)
                 .orderByAsc(Photo::getId));
     }
+
+    /**
+     * 全部有效照片的元数据（P6-T02 导出用），排序与 {@link #selectByPlaceIds} 一致。
+     *
+     * <p>不分页也不按地点过滤：导出要的是"整个库的原图清单"，一次拿完比按 200 个地点分片
+     * 简单得多，而一行元数据只有几百字节 —— 500 张照片也就 100KB 左右，真正吃内存的是
+     * 图片字节，那部分由 {@code /internal/photos/stream} 一张一张流出去。</p>
+     *
+     * <p>只查元数据、不查 {@code webp_key}/{@code thumb_key}（实体是全字段查的，这里共用
+     * 实体没有额外代价）——导出只要原图，派生图不进包。</p>
+     */
+    default List<Photo> selectAllForExport() {
+        return selectList(Wrappers.<Photo>lambdaQuery()
+                .isNull(Photo::getDeletedAt)
+                .orderByAsc(Photo::getPlaceId)
+                .orderByAsc(Photo::getId));
+    }
 }
