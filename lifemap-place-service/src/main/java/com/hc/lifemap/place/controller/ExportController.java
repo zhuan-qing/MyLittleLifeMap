@@ -10,6 +10,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.StreamingResponseBody;
 
@@ -47,14 +48,29 @@ public class ExportController {
         this.exportService = exportService;
     }
 
+    /**
+     * 全量或按筛选导出。
+     *
+     * <p>没有参数 = 全量（老行为不变）；带了参数 = 只打包这些记录及其照片，
+     * 参数与时间轴页面一一对应，所以页面上写"导出当前 4 条"，包里就是 4 条。
+     * 未知参数不影响结果，避免前端多传一个字段就导出空包。</p>
+     */
     @GetMapping("/export")
-    public ResponseEntity<StreamingResponseBody> export() {
+    public ResponseEntity<StreamingResponseBody> export(
+            @RequestParam(required = false) Integer year,
+            @RequestParam(required = false) Integer month,
+            @RequestParam(required = false) String province,
+            @RequestParam(required = false) String city,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) String rating,
+            @RequestParam(required = false) String has) {
         // 关键顺序：快照必须在返回 ResponseEntity 之前取（此刻响应头还没发）。
         // media 挂掉时 prepare() 抛 BizException，由 GlobalExceptionHandler 翻成
         // HTTP 200 + code 50000 的 JSON —— 前端能弹出"为什么失败"。
         // 若把这一步挪进下面的 lambda（异步线程），状态码 200 早已发出，客户端只会拿到一个
         // 0 字节或半截的 zip，还会以为导出成功。
-        ExportService.Plan plan = exportService.prepare();
+        ExportService.Plan plan = exportService.prepare(
+                new ExportService.Filters(year, month, province, city, keyword, rating, has));
 
         String fileName = "lifemap-export-" + FILE_STAMP.format(LocalDateTime.now()) + ".zip";
         String traceId = MDC.get(HeaderConstants.MDC_TRACE_ID);

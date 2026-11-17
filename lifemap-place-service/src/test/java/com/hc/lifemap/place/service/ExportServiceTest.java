@@ -309,4 +309,45 @@ class ExportServiceTest {
         assertEquals("originals/p12/unknown-date_01.png",
                 service.originalEntryName(place(12, "西湖", null), photo(1, 12, "originals/x.png"), 1));
     }
+
+    /**
+     * 带筛选导出（T-导出）：参数与时间轴页面一一对应，必须过滤出同一批记录。
+     *
+     * <p>特意混了"月份跨年""有照片要靠 media 张数""未评分"这几种容易与页面算出不同结果的组合：
+     * 页面写"当前 1 条"，包里就必须是 1 条，多一条少一条都是数据事故。</p>
+     */
+    @Test
+    @DisplayName("带筛选导出：时间/地点/关键词/内容与页面同口径")
+    void exportWithFilters() {
+        Place west = place(1, "西湖", LocalDate.of(2026, 10, 3));
+        Place lingyin = place(2, "灵隐寺", LocalDate.of(2026, 11, 16));
+        lingyin.setNote(null);
+        lingyin.setRating(4);
+        Place tianyige = place(3, "天一阁", LocalDate.of(2025, 10, 1));
+        tianyige.setCity("宁波市");
+        tianyige.setNote(null);
+        tianyige.setRating(null);
+
+        when(placeMapper.selectList(any())).thenReturn(List.of(west, lingyin, tianyige));
+        when(mediaPhotoClient.allForExport()).thenReturn(List.of(photo(11, 1, "originals/2026/10/a.jpg")));
+
+        ExportService service = newService();
+
+        assertEquals(List.of(1L, 3L), ids(service.prepare(new ExportService.Filters(null, 10, null, null, null, null, null))));
+        assertEquals(List.of(1L), ids(service.prepare(new ExportService.Filters(2026, 10, null, null, null, null, null))));
+        assertEquals(List.of(3L), ids(service.prepare(new ExportService.Filters(null, null, null, null, null, "none", null))));
+        assertEquals(List.of(1L), ids(service.prepare(new ExportService.Filters(null, null, null, null, "断桥", null, null))));
+        assertEquals(List.of(1L), ids(service.prepare(new ExportService.Filters(null, null, null, null, null, null, "photo"))));
+        assertEquals(List.of(1L), ids(service.prepare(new ExportService.Filters(null, null, null, null, null, null, "note"))));
+        assertEquals(List.of(1L), ids(service.prepare(new ExportService.Filters(null, null, null, null, null, null, "note,photo"))));
+        assertEquals(List.of(1L, 2L), ids(service.prepare(new ExportService.Filters(null, null, "浙江省", "杭州市", null, null, null))));
+        // 三天的日期各不相同 → "同一天多条"应为空
+        assertTrue(service.prepare(new ExportService.Filters(null, null, null, null, null, null, "multi")).places().isEmpty());
+        // 无参数 = 全量，老行为不变
+        assertEquals(3, service.prepare().places().size());
+    }
+
+    private static List<Long> ids(ExportService.Plan plan) {
+        return plan.places().stream().map(Place::getId).toList();
+    }
 }

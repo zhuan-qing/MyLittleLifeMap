@@ -24,10 +24,16 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.stream.Stream;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -112,8 +118,30 @@ public class ExportService {
      * {@code GlobalExceptionHandler} 还能把响应改写成正常的 JSON 错误。</p>
      */
     public Plan prepare() {
-        List<Place> places = loadPlaces();
-        return new Plan(places, loadPhotoIndex());
+        return prepare(null);
+    }
+
+    /**
+     * 带筛选的导出（前端"导出当前 N 条"）。
+     *
+     * <p>筛选在**内存里**做，而不是拼进 SQL：导出本来就要把全部地点与照片清单读进内存
+     * （见 {@link #loadPlaces()} 与 {@link #loadPhotoIndex()}），再拼一套动态 SQL 只会多一处
+     * 与列表接口不一致的过滤逻辑。记录上限是几百条，这点开销可以忽略。</p>
+     *
+     * <p>一致性要求：过滤结果必须与时间轴页面看到的条数一致，所以 `has=photo` 用的是
+     * 照片清单里的实际张数，而不是一条"看起来像"的 SQL 条件。</p>
+     */
+    public Plan prepare(Filters filters) {
+        // 顺序与原先一致：先地点、后照片清单。media 挂掉时仍然在"还没写响应体"的阶段失败，
+        // 前端拿到的是正常的 JSON 错误，而不是一个 0 字节的 zip。
+        List<Place> all = loadPlaces();
+        Map<Long, List<MediaExportPhoto>> photos = loadPhotoIndex();
+        return new Plan(applyFilters(all, filters, photos), photos);
+    }
+
+    /** 导出筛选条件；全部为 null / 空表示全量导出。字段名与前端 query 一一对应。 */
+    public record Filters(Integer year, Integer month, String province, String city,
+                          String keyword, String rating, String has) {
     }
 
     /** 导出快照：一次请求内不变，写完即弃。 */
@@ -182,6 +210,137 @@ public class ExportService {
         return placeMapper.selectList(Wrappers.<Place>lambdaQuery()
                 .isNull(Place::getDeletedAt)
                 .orderByAsc(Place::getId));
+    }
+
+    /**
+     * 先按"行内字段"筛（时间/地点/关键词/评分），再补两条集合级条件：
+     * 每天多条（需要分组）与有照片（需要 media 的张数）。
+     */
+    private List<Place> applyFilters(List<Place> all, Filters filters,
+                                    Map<Long, List<MediaExportPhoto>> photos) {
+        if (filters == null || isEmpty(filters)) {
+            return all;
+        }
+
+        // 与页面同一条顺序：base 先筛，multi 在 base 结果里算，
+        // 这样"同一天多条"永远指"当前条件筛完之后还剩下多条"
+        List<Place> narrowed = all.stream().filter(p -> matchesBase(p, filters)).toList();
+        Set<LocalDate> multiDates = multiDates(narrowed);
+        Set<String> flags = parseHas(filters.has());
+
+        return narrowed.stream()
+                .filter(p -> matchesHas(p, flags, photos.getOrDefault(p.getId(), List.of()).size(), multiDates))
+                .toList();
+    }
+
+    private static boolean isEmpty(Filters f) {
+        return f.year() == null && f.month() == null
+                && blank(f.province()) && blank(f.city())
+                && blank(f.keyword()) && blank(f.rating()) && blank(f.has());
+    }
+
+    private static boolean blank(String s) {
+        return s == null || s.isBlank();
+    }
+
+    private static boolean matchesBase(Place p, Filters f) {
+        if (f.year() != null && (p.getVisitedOn() == null || p.getVisitedOn().getYear() != f.year())) {
+            return false;
+        }
+        if (f.month() != null && (p.getVisitedOn() == null || p.getVisitedOn().getMonthValue() != f.month())) {
+            return false;
+        }
+        if (!blank(f.province()) && !f.province().equals(p.getProvince())) {
+            return false;
+        }
+        if (!blank(f.city()) && !f.city().equals(p.getCity())) {
+            return false;
+        }
+        String keyword = f.keyword();
+        if (!blank(keyword)) {
+            String needle = keyword.toLowerCase(Locale.ROOT);
+            boolean hit = Stream.of(p.getName(), p.getNote(), p.getCity(), p.getProvince())
+                    .filter(Objects::nonNull)
+                    .anyMatch(v -> v.toLowerCase(Locale.ROOT).contains(needle));
+            if (!hit) {
+                return false;
+            }
+        }
+        String rating = f.rating();
+        if (!blank(rating)) {
+            Integer r = p.getRating();
+            if ("none".equals(rating)) {
+                return r == null;
+            }
+            if (r == null) {
+                return false;
+            }
+            int min = switch (rating) {
+                case "3" -> 3;
+                case "4" -> 4;
+                case "5" -> 5;
+                default -> 0;
+            };
+            return "5".equals(rating) ? r == 5 : r >= min;
+        }
+        return true;
+    }
+
+    private static Set<LocalDate> multiDates(List<Place> places) {
+        Map<LocalDate, Integer> counts = new HashMap<>();
+        for (Place p : places) {
+            if (p.getVisitedOn() != null) {
+                counts.merge(p.getVisitedOn(), 1, Integer::sum);
+            }
+        }
+        return counts.entrySet().stream()
+                .filter(e -> e.getValue() > 1)
+                .map(Map.Entry::getKey)
+                .collect(Collectors.toSet());
+    }
+
+    private static Set<String> parseHas(String has) {
+        if (blank(has)) {
+            return Set.of();
+        }
+        return Arrays.stream(has.split(","))
+                .map(String::trim)
+                .filter(s -> !s.isEmpty())
+                .collect(Collectors.toSet());
+    }
+
+    private static boolean matchesHas(Place p, Set<String> flags, int photoCount, Set<LocalDate> multiDates) {
+        if (flags.isEmpty()) {
+            return true;
+        }
+        for (String flag : flags) {
+            switch (flag) {
+                case "photo" -> {
+                    if (photoCount <= 0) {
+                        return false;
+                    }
+                }
+                case "note" -> {
+                    if (blank(p.getNote())) {
+                        return false;
+                    }
+                }
+                case "rated" -> {
+                    if (p.getRating() == null) {
+                        return false;
+                    }
+                }
+                case "multi" -> {
+                    if (p.getVisitedOn() == null || !multiDates.contains(p.getVisitedOn())) {
+                        return false;
+                    }
+                }
+                default -> {
+                    // 未知标记忽略：宁可多导一条，也不要因为一个拼错的值导出空包
+                }
+            }
+        }
+        return true;
     }
 
     /**
