@@ -174,6 +174,10 @@ public class PlaceCommandService {
     /**
      * 判定以哪套坐标为真值，并算出另一套（口径写死，别改）：
      *
+     * <p>调用方<b>只给一套就够</b>：照片导入只带 WGS-84（EXIF 原值），地图选点只带
+     * GCJ-02。DTO 上 lng/lat 的 {@code @NotNull} 已经放开，"成对出现"的校验留在这里——
+     * 这条路径内部接口也会走，比注解更难绕过。</p>
+     *
      * <pre>
      * 传了 lngWgs/latWgs  → 以它为 WGS-84 真值，正算得到 GCJ
      * 没传                → 把 lng/lat 当 GCJ 真值，反解得到 WGS

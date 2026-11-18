@@ -20,8 +20,14 @@ import java.time.LocalDate;
  * <p>坐标用 {@link BigDecimal} 而不是 double：{@code NUMERIC(10,6)} 的末位在 double
  * 序列化/反序列化里会抖，抖一次就是地图上偏出几十米。</p>
  *
- * <p>两套坐标都可以传，由 {@code PlaceCommandService} 判定哪套是真值并补算另一套；
- * 这里不做互斥校验——同时从地图和照片取点本来就是合法输入。</p>
+ * <p><b>坐标二选一即可</b>：传 lngWgs/latWgs 就以它为 WGS-84 真值、正算 GCJ；只传 lng/lat
+ * 就当它是 GCJ 真值、反解 WGS。照片导入只带 WGS（EXIF 原值），地图选点只带 GCJ，两条路
+ * 都合法。字段级这里只管范围校验，"成对出现"由 {@code resolveCoordinates} 兜——它也服务
+ * 内部接口，比注解更难绕过。</p>
+ *
+ * <p><b>评分从 v3.4 起必填</b>：{@code rating} 加了 {@code @NotNull}。空评分会让"先存下来
+ * 回头再补"永远不补，而筛选与统计里的"无评分"档位只为历史数据保留——库层仍允许 NULL，
+ * 不回头清洗既有记录，只在新增入口收紧。编辑走的是 PUT 的局部更新，不受这条影响。</p>
  *
  * @param adcode 允许空串（表单没选行政区时传 {@code ""}）；正则写成 {@code ^$|\d{6}}
  *               就是为了让空串先过校验，别在库里撞 CHECK 约束
@@ -31,12 +37,10 @@ public record PlaceCreateRequest(
         @Size(max = 200, message = "地点名称不能超过 200 字")
         String name,
 
-        @NotNull(message = "经度不能为空")
         @DecimalMin(value = "-180", message = "经度必须在 -180 到 180 之间")
         @DecimalMax(value = "180", message = "经度必须在 -180 到 180 之间")
         BigDecimal lng,
 
-        @NotNull(message = "纬度不能为空")
         @DecimalMin(value = "-90", message = "纬度必须在 -90 到 90 之间")
         @DecimalMax(value = "90", message = "纬度必须在 -90 到 90 之间")
         BigDecimal lat,
@@ -63,6 +67,7 @@ public record PlaceCreateRequest(
         @JsonFormat(pattern = "yyyy-MM-dd")
         LocalDate visitedOn,
 
+        @NotNull(message = "评分不能为空")
         @Min(value = 1, message = "评分只能是 1 到 5")
         @Max(value = 5, message = "评分只能是 1 到 5")
         Integer rating,

@@ -134,6 +134,32 @@ class PlaceServiceTest {
     }
 
     @Test
+    @DisplayName("只给 WGS 坐标（照片导入的形态）时，由它正算 GCJ")
+    void wgsOnlyInputIsAccepted() {
+        stubSuccessfulInsert();
+
+        // lng/lat 为 null：DTO 上那两个 @NotNull 已放开，这条专守"只带 EXIF 坐标"的入参
+        placeCommandService.create(newCreateRequest(null, null,
+                new BigDecimal("120.144521"), new BigDecimal("30.245103")));
+
+        Place saved = inserted.get();
+        assertNotNull(saved, "insert 没有被调用");
+        assertEquals(0, new BigDecimal("120.144521").compareTo(saved.getLngWgs()), "WGS 经度原样保存");
+        assertEquals(0, new BigDecimal("30.245103").compareTo(saved.getLatWgs()), "WGS 纬度原样保存");
+        assertEquals(120.1492, saved.getLng().doubleValue(), 5e-4, "GCJ 经度应由 WGS 正算得到");
+        assertEquals(30.2428, saved.getLat().doubleValue(), 5e-4, "GCJ 纬度应由 WGS 正算得到");
+    }
+
+    @Test
+    @DisplayName("两套坐标都不给时报 10400，不落一条无坐标的记录")
+    void missingBothCoordinatesIsRejected() {
+        BizException ex = assertThrows(BizException.class,
+                () -> placeCommandService.create(newCreateRequest(null, null, null, null)));
+
+        assertEquals(ErrorCode.BAD_REQUEST, ex.errorCode());
+    }
+
+    @Test
     @DisplayName("局部更新只写传了的字段，并显式刷新 updatedAt")
     @SuppressWarnings("unchecked")
     void updateOnlyTouchesProvidedFields() {
