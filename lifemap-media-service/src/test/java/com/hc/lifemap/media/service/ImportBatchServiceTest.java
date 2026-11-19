@@ -180,6 +180,9 @@ class ImportBatchServiceTest {
         assertEquals(120.1445, vo.photos().get(0).lngWgs().doubleValue(), 1e-9);
         assertNull(vo.photos().get(1).lngWgs(), "没有 GPS 就是 null，不能写成 0");
         assertNull(vo.photos().get(1).takenAt());
+        // 不能是 Z：前端按字符串前 10 位取日期，UTC 表示会让凌晨拍的照片差一天
+        assertTrue(vo.photos().get(0).takenAt().endsWith("+08:00"),
+                "实际：" + vo.photos().get(0).takenAt());
     }
 
     @Test

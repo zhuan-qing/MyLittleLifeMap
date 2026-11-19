@@ -19,6 +19,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.time.Duration;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Objects;
 import java.util.stream.Stream;
@@ -118,7 +119,14 @@ public class ImportBatchService {
                 .map(photo -> new ImportPhotoVO(
                         photo.getId(),
                         photo.getBatchSeq(),
-                        photo.getTakenAt() == null ? null : photo.getTakenAt().toString(),
+                        // 转成本地偏移再输出：taken_at 是 TIMESTAMPTZ，直接 toString 会得到 Z，
+                        // 而前端按"字符串前 10 位"取日期——凌晨拍的照片会整整差一天
+                        photo.getTakenAt() == null
+                                ? null
+                                : photo.getTakenAt()
+                                        .atZoneSameInstant(ZoneId.systemDefault())
+                                        .toOffsetDateTime()
+                                        .toString(),
                         photo.getLngWgs() == null ? null : photo.getLngWgs().doubleValue(),
                         photo.getLatWgs() == null ? null : photo.getLatWgs().doubleValue(),
                         urlResolver.resolve(photo.getThumbKey())))
