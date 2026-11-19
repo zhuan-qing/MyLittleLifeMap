@@ -28,8 +28,19 @@ public class Photo {
     @TableId(type = IdType.AUTO)
     private Long id;
 
-    /** 跨库引用 place 的地点 ID，不建外键（数据归属原则）。 */
+    /** 跨库引用 place 的地点 ID，不建外键（数据归属原则）。暂存期间为空，确认后回填。 */
     private Long placeId;
+
+    /**
+     * 所属导入批次（V2-B）。识别阶段照片还没有地点，先挂在批次上；确认后置空。
+     *
+     * <p>{@code placeId} 与它是"二选一非空"，由表上的 {@code ck_photo_owner} 保证——
+     * 两边都为空的照片谁也不会去清理，会成为永久孤儿。</p>
+     */
+    private Long batchId;
+
+    /** 批内顺序。撤销或恢复时按它还原原始排列，不依赖上传完成顺序。 */
+    private Integer batchSeq;
 
     private String objectKey;
 

@@ -78,6 +78,29 @@ public interface PhotoMapper extends BaseMapper<Photo> {
     }
 
     /**
+     * 某批次下的有效照片，按批内顺序排（T14 的进度查询、T16 的恢复都靠它）。
+     *
+     * <p>排序用 {@code batch_seq} 而不是 id：并发上传时 id 的先后取决于谁先提交，
+     * 而用户看到的顺序应该是他选照片的顺序。</p>
+     */
+    default List<Photo> selectByBatchId(long batchId) {
+        return selectList(Wrappers.<Photo>lambdaQuery()
+                .eq(Photo::getBatchId, batchId)
+                .isNull(Photo::getDeletedAt)
+                .orderByAsc(Photo::getBatchSeq)
+                .orderByAsc(Photo::getId));
+    }
+
+    /**
+     * 批次里的有效张数。进度一律用它，不用内存计数——刷新或多标签页之后内存数必然分叉。
+     */
+    default long countByBatchId(long batchId) {
+        return selectCount(Wrappers.<Photo>lambdaQuery()
+                .eq(Photo::getBatchId, batchId)
+                .isNull(Photo::getDeletedAt));
+    }
+
+    /**
      * 把一个地点名下所有有效照片一次标记软删（P6-T03 对账用）。
      *
      * <p>写成一条 {@code UPDATE} 而不是"查出来再逐条 {@code updateById}"：一个地点可能有几十张
