@@ -203,6 +203,38 @@ public class ImportBatchService {
                 .toList();
     }
 
+    /**
+     * 把批次里的若干照片绑定到一条记录上（T16 确认）。
+     *
+     * <p>为什么一次绑一组：前端是"逐组建记录 → 逐组绑定"，绑完一组用户立刻能在时间轴
+     * 看到那条，不必等整批结束。批次什么时候算完成，由剩余张数决定——
+     * 绑完还剩 0 张就置已确认。</p>
+     *
+     * <p>返回实际绑定数：小于请求数说明有 id 不属于本批次或已软删。前端据此提示，
+     * 不在这里抛错——那一组照片的其它张已经绑好了，抛错会让调用方以为整组失败。</p>
+     */
+    @Transactional
+    public int confirm(long batchId, long placeId, List<Long> photoIds) {
+        requireWritable(batchId);
+
+        if (photoIds == null || photoIds.isEmpty()) {
+            throw rejected(ErrorCode.BAD_REQUEST, "没有指定要绑定的照片");
+        }
+
+        int bound = photoMapper.bindToPlace(batchId, placeId, photoIds);
+        long left = photoMapper.countByBatchId(batchId);
+
+        if (left == 0) {
+            batchMapper.update(null, Wrappers.<ImportBatch>lambdaUpdate()
+                    .eq(ImportBatch::getId, batchId)
+                    .set(ImportBatch::getStatus, ImportBatch.CONFIRMED)
+                    .set(ImportBatch::getConfirmedAt, OffsetDateTime.now()));
+        }
+
+        log.info("批次绑定: id={} placeId={} 绑定={} 剩余={}", batchId, placeId, bound, left);
+        return bound;
+    }
+
     private ImportBatch requireBatch(long batchId) {
         ImportBatch batch = batchMapper.selectById(batchId);
         if (batch == null) {

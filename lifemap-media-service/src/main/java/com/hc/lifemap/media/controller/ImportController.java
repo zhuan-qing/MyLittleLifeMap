@@ -2,11 +2,13 @@ package com.hc.lifemap.media.controller;
 
 import com.hc.lifemap.common.api.ApiResponse;
 import com.hc.lifemap.common.api.ErrorCode;
+import com.hc.lifemap.media.dto.ConfirmBatchRequest;
 import com.hc.lifemap.media.dto.ImportBatchVO;
 import com.hc.lifemap.media.dto.PhotoVO;
 import com.hc.lifemap.media.image.ImagePipeline;
 import com.hc.lifemap.media.service.ImportBatchService;
 import com.hc.lifemap.media.service.PhotoUploadService;
+import jakarta.validation.Valid;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
@@ -15,6 +17,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -78,6 +81,18 @@ public class ImportController {
     @GetMapping("/batches/{id}")
     public ApiResponse<ImportBatchVO> detail(@PathVariable long id) {
         return ApiResponse.ok(batchService.detail(id));
+    }
+
+    /**
+     * 把批次里的几张照片绑定到一条记录（T16）。
+     *
+     * <p>放在这里而不是让 place-service 反向调 media：建记录是 place 的事、绑照片是
+     * media 的事，由前端按"建完再绑"的顺序调两次，比让两个服务互调好排查。</p>
+     */
+    @PostMapping("/batches/{id}/confirm")
+    public ApiResponse<Integer> confirm(@PathVariable long id,
+                                        @Valid @RequestBody ConfirmBatchRequest request) {
+        return ApiResponse.ok(batchService.confirm(id, request.placeId(), request.photoIds()));
     }
 
     /**

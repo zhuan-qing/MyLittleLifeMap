@@ -129,4 +129,25 @@ public interface PhotoMapper extends BaseMapper<Photo> {
             WHERE batch_id = #{batchId} AND deleted_at IS NULL
             """)
     int softDeleteByBatchId(@Param("batchId") long batchId, @Param("deletedAt") OffsetDateTime deletedAt);
+
+    /**
+     * 把批次里的若干照片绑定到一条记录（T16 确认用）。
+     *
+     * <p>一条 {@code UPDATE} 做两件事：写入 {@code place_id}、清空 {@code batch_id}。
+     * 清空是必须的——{@link #selectByBatchId} 与 {@code countByBatchId} 都按
+     * {@code batch_id} 过滤，不清的话这批照片会永远算在"未处理"里，
+     * 批次也永远到不了"全部确认"。</p>
+     *
+     * <p>{@code batch_id} 条件保证只动本批次的照片：前端传错 id 也绑不走别的批次。</p>
+     *
+     * @return 实际绑定行数，小于 {@code photoIds.size()} 说明有 id 不属于本批次或已软删
+     */
+    default int bindToPlace(long batchId, long placeId, Collection<Long> photoIds) {
+        return update(null, Wrappers.<Photo>lambdaUpdate()
+                .eq(Photo::getBatchId, batchId)
+                .in(Photo::getId, photoIds)
+                .isNull(Photo::getDeletedAt)
+                .set(Photo::getPlaceId, placeId)
+                .set(Photo::getBatchId, null));
+    }
 }

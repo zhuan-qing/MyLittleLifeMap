@@ -238,6 +238,44 @@ class ImportBatchServiceTest {
         verify(storage, never()).removeAll(any());
     }
 
+    /* ---------- 确认绑定（T16） ---------- */
+
+    @Test
+    @DisplayName("绑完最后一组，批次自动置已确认")
+    void confirmMarksBatchWhenNothingLeft() {
+        when(batchMapper.selectById(1L)).thenReturn(pending(OffsetDateTime.now().plusHours(1)));
+        when(photoMapper.bindToPlace(1L, 99L, List.of(7L))).thenReturn(1);
+        when(photoMapper.countByBatchId(1L)).thenReturn(0L);
+
+        int bound = service.confirm(1L, 99L, List.of(7L));
+
+        assertEquals(1, bound);
+        verify(batchMapper).update(any(), any());
+    }
+
+    @Test
+    @DisplayName("还有照片没绑时，批次保持待确认")
+    void confirmKeepsPendingWhenPhotosLeft() {
+        when(batchMapper.selectById(1L)).thenReturn(pending(OffsetDateTime.now().plusHours(1)));
+        when(photoMapper.bindToPlace(anyLong(), anyLong(), any())).thenReturn(1);
+        when(photoMapper.countByBatchId(1L)).thenReturn(2L);
+
+        service.confirm(1L, 99L, List.of(7L));
+
+        verify(batchMapper, never()).update(any(), any());
+    }
+
+    @Test
+    @DisplayName("空 photoIds 直接拒——静默成功会让前端以为绑上了")
+    void confirmRejectsEmptyIds() {
+        when(batchMapper.selectById(1L)).thenReturn(pending(OffsetDateTime.now().plusHours(1)));
+
+        PhotoUploadService.PhotoRejected e = assertThrows(PhotoUploadService.PhotoRejected.class,
+                () -> service.confirm(1L, 99L, List.of()));
+
+        assertEquals(ErrorCode.BAD_REQUEST, e.errorCode());
+    }
+
     /* ---------- 辅助 ---------- */
 
     private static ImportBatch pending(OffsetDateTime expiresAt) {
