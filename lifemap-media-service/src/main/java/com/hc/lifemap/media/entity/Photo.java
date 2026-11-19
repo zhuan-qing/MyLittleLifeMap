@@ -7,6 +7,7 @@ import com.baomidou.mybatisplus.annotation.TableId;
 import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
 
+import java.math.BigDecimal;
 import java.time.OffsetDateTime;
 
 /**
@@ -57,6 +58,17 @@ public class Photo {
 
     /** 拍摄时间，取 EXIF DateTimeOriginal；缺失时回落为上传时间。 */
     private OffsetDateTime takenAt;
+
+    /**
+     * EXIF 里的 WGS-84 经度原值；没有 GPS 时为 null。
+     *
+     * <p>**不在这里换算 GCJ**：坐标系转换只属于 place-service 的 {@code resolveCoordinates}，
+     * 媒体服务一碰，同一个地点就会出现两个换算结果。</p>
+     */
+    private BigDecimal lngWgs;
+
+    /** EXIF 里的 WGS-84 纬度原值 */
+    private BigDecimal latWgs;
 
     @TableField(insertStrategy = FieldStrategy.NEVER)
     private OffsetDateTime createdAt;

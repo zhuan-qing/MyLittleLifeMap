@@ -64,6 +64,13 @@ spring:
           predicates:
             - Path=/api/places/*/photos,/api/photos/**
             - Method=POST,DELETE
+        # 批量导入的批次接口（V2-B）：单独一条而不是并进上面，因为要放 GET ——
+        # 刷新恢复要查进度，而上面那条 media 路由只放 POST/DELETE。
+        - id: media-import
+          uri: lb://media-service
+          predicates:
+            - Path=/api/import/**
+            - Method=POST,GET
         # 2) 地点、地理编码、登录（place-service）。
         #    /api/login 是精确路径，不用 /**：登录只有一个端点。
         - id: place-service

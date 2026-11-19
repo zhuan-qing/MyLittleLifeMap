@@ -7,6 +7,7 @@ import com.hc.lifemap.media.entity.Photo;
 import com.hc.lifemap.media.image.ExifMeta;
 import com.hc.lifemap.media.image.ExifReader;
 import com.hc.lifemap.media.image.ImagePipeline;
+import com.hc.lifemap.media.image.PhotoMeta;
 import com.hc.lifemap.media.mapper.PhotoMapper;
 import com.hc.lifemap.media.storage.PhotoUrlResolver;
 import com.hc.lifemap.media.storage.S3Storage;
@@ -17,6 +18,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
@@ -73,12 +75,26 @@ public class PhotoUploadService {
         }
         List<PhotoVO> result = new ArrayList<>(files.length);
         for (MultipartFile file : files) {
-            result.add(uploadOne(placeId, file));
+            result.add(uploadOne(placeId, null, null, file));
         }
         return result;
     }
 
-    private PhotoVO uploadOne(long placeId, MultipartFile file) {
+    /**
+     * 暂存上传（V2-B / T14）：照片先挂在批次上，等用户确认分组后再绑定地点。
+     *
+     * <p>与 {@link #upload} 走**同一条管线**（校验 → 派生 → 落桶 → 落库），只是
+     * {@code place_id} 为空、{@code batch_id} 有值。不另写一套：两套实现迟早在
+     * "HEIC 拒收"或"派生图尺寸"这类地方分叉。</p>
+     *
+     * @param batchSeq 批内顺序，由调用方给（前端知道自己传的是第几张）；
+     *                 并发上传时用计数会撞号
+     */
+    public PhotoVO uploadToBatch(long batchId, int batchSeq, MultipartFile file) {
+        return uploadOne(null, batchId, batchSeq, file);
+    }
+
+    private PhotoVO uploadOne(Long placeId, Long batchId, Integer batchSeq, MultipartFile file) {
         if (file == null || file.isEmpty()) {
             throw new PhotoRejected(ErrorCode.BAD_REQUEST, "存在空文件");
         }
@@ -103,7 +119,9 @@ public class PhotoUploadService {
         String base = LocalDate.now().format(MONTH_PATH) + "/" + UUID.randomUUID().toString().replace("-", "");
 
         // 先解码派生再落盘：解不开就到此为止，不在桶里留一张废图
-        ExifMeta exif = exifReader.read(bytes);
+        // readPhotoMeta 顺带把 GPS 一起读了——批量分组要用（V2-B），这里不额外解析一次
+        PhotoMeta meta = exifReader.readPhotoMeta(bytes);
+        ExifMeta exif = meta.exif();
         ImagePipeline.Derived derived = pipeline.derive(bytes, exif);
 
         String originKey = properties.originPrefix() + "/" + base + "." + extensionOf(contentType);
@@ -118,6 +136,8 @@ public class PhotoUploadService {
 
         Photo photo = new Photo();
         photo.setPlaceId(placeId);
+        photo.setBatchId(batchId);
+        photo.setBatchSeq(batchSeq);
         photo.setObjectKey(originKey);
         photo.setWebpKey(webpKey);
         photo.setThumbKey(thumbKey);
@@ -127,10 +147,13 @@ public class PhotoUploadService {
         photo.setBytes((long) bytes.length);
         // EXIF 没有拍摄时间时回落为上传时间，免得列表里出现时间空白的记录
         photo.setTakenAt(exif.takenAt() == null ? OffsetDateTime.now() : exif.takenAt());
+        // 坐标只存 WGS 原值；没有 GPS 就是 null，批量分组会把它当成"无位置"
+        photo.setLngWgs(meta.lngWgs() == null ? null : BigDecimal.valueOf(meta.lngWgs()));
+        photo.setLatWgs(meta.latWgs() == null ? null : BigDecimal.valueOf(meta.latWgs()));
         photoMapper.insert(photo);
 
-        log.info("照片已入库: id={} placeId={} {}x{} origin={}B webp={}B thumb={}B orientation={}",
-                photo.getId(), placeId, derived.width(), derived.height(), bytes.length,
+        log.info("照片已入库: id={} placeId={} batchId={} seq={} {}x{} origin={}B webp={}B thumb={}B orientation={}",
+                photo.getId(), placeId, batchId, batchSeq, derived.width(), derived.height(), bytes.length,
                 derived.detail().bytes().length, derived.thumbnail().bytes().length, exif.orientation());
 
         return new PhotoVO(photo.getId(), urlResolver.resolve(thumbKey), urlResolver.resolve(webpKey),
