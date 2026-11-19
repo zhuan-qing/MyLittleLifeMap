@@ -131,6 +131,34 @@ else
 fi
 
 # ---------------------------------------------------------------- 3. 构建
+
+# 重建前必须先停服务：Windows 上 target/*.jar 被运行中的 JVM 锁住，
+# spring-boot 的 repackage 要把它改名成 *.jar.original，改不动就整个构建失败：
+#   Unable to rename 'xxx.jar' to 'xxx.jar.original'
+# 这不是代码问题，但报错信息很像，第一次踩会以为是编译错误。
+# 只停四个 JVM，容器不动——容器起来要几十秒，JVM 只要两秒。
+stop_running_services() {
+  local svc jar pids pid stopped=0
+  for svc in "${SERVICES[@]}"; do
+    jar="${MODULE[$svc]}-0.0.1-SNAPSHOT.jar"
+    pids="$(jps -l 2>/dev/null | grep -F "$jar" | cut -d' ' -f1 || true)"
+    for pid in $pids; do
+      [[ -z "$pid" ]] && continue
+      if command -v taskkill >/dev/null 2>&1; then
+        taskkill //PID "$pid" //F //T >/dev/null 2>&1 || true
+      else
+        kill -9 "$pid" 2>/dev/null || true
+      fi
+      stopped=$((stopped + 1))
+    done
+  done
+  if [[ $stopped -gt 0 ]]; then
+    info "重建前停掉 $stopped 个运行中的服务"
+    # 给文件句柄一点释放时间，否则紧接着的 repackage 仍会撞上同一个错
+    sleep 2
+  fi
+}
+
 step "3. 构建产物"
 need_build=$BUILD
 for svc in "${SERVICES[@]}"; do
@@ -139,6 +167,7 @@ for svc in "${SERVICES[@]}"; do
 done
 
 if [[ $need_build -eq 1 ]]; then
+  stop_running_services
   info "mvn -q -DskipTests install（约 20–40s）"
   mvn -q -DskipTests -T 1C install >"$LOG_DIR/build.log" 2>&1 \
     || die "构建失败，看 logs/build.log 末尾：$(tail -5 "$LOG_DIR/build.log" | tr '\n' ' ')"
