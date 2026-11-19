@@ -14,8 +14,12 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.io.ByteArrayInputStream;
+import java.time.Duration;
+import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.Date;
 import java.util.TimeZone;
 
@@ -36,6 +40,12 @@ import java.util.TimeZone;
 public class ExifReader {
 
     private static final Logger log = LoggerFactory.getLogger(ExifReader.class);
+
+    /** EXIF 的墙钟时间格式：{@code 2026:10:11 18:14:47}。 */
+    private static final DateTimeFormatter WALL_CLOCK = DateTimeFormatter.ofPattern("yyyy:MM:dd HH:mm:ss");
+
+    /** 提示里只显示时分——日期在别的字段里已经有了。 */
+    private static final DateTimeFormatter HH_MM = DateTimeFormatter.ofPattern("HH:mm");
 
     /** 派生图链路用：只关心方向、时间、宽高。 */
     public ExifMeta read(byte[] imageBytes) {
@@ -60,6 +70,32 @@ public class ExifReader {
             TimeZone zone = zoneOf(offsetTag);
             Date taken = sub == null ? null : sub.getDateOriginal(zone);
 
+            // 交叉校验：视频截图这类"工具生成的图"会把 UTC 值塞进 DateTimeOriginal，
+            // 而 IFD0 DateTime 存的是真实本地时间（实测 vivo 的 Videoshot：
+            // DateTimeOriginal 10:14、IFD0 18:14，差正好一个时区）。两个字段打架时
+            // 单看一个必然错一边，所以这里比对墙钟差。
+            String conflict = null;
+            if (offsetTag == null) {
+                LocalDateTime originalWall = wallTime(sub, ExifDirectoryBase.TAG_DATETIME_ORIGINAL);
+                LocalDateTime fileWall = wallTime(ifd0, ExifDirectoryBase.TAG_DATETIME);
+                if (originalWall != null && fileWall != null) {
+                    long diffMinutes = Duration.between(originalWall, fileWall).toMinutes();
+                    long absMinutes = Math.abs(diffMinutes);
+                    int offsetHours = (int) (zone.getOffset(System.currentTimeMillis()) / 3_600_000L);
+
+                    if (looksLikeZoneShift(absMinutes, offsetHours)) {
+                        // 采用 IFD0 的墙钟：在这类图里它才是真实本地时间
+                        taken = Date.from(fileWall.atZone(zone.toZoneId()).toInstant());
+                        conflict = "照片的两个时间字段相差 " + (absMinutes / 60) + " 小时，"
+                                + "已采用 " + fileWall.format(HH_MM) + "（文件时间），不对请手动改";
+                    } else if (absMinutes >= 2) {
+                        // 不是整时区差，可能是编辑后另存：保持拍摄时间，但要说出来
+                        conflict = "两个时间字段不一致（" + originalWall.format(HH_MM)
+                                + " 与 " + fileWall.format(HH_MM) + "），已采用拍摄时间";
+                    }
+                }
+            }
+
             ExifMeta exif = new ExifMeta(
                     orientation == null ? ExifMeta.NORMAL : orientation,
                     taken == null ? null : OffsetDateTime.ofInstant(taken.toInstant(), zone.toZoneId()),
@@ -71,7 +107,7 @@ public class ExifReader {
             Double lng = location == null ? null : round6(location.getLongitude());
             Double lat = location == null ? null : round6(location.getLatitude());
 
-            return new PhotoMeta(exif, lng, lat, hintOf(taken, offsetTag, zone));
+            return new PhotoMeta(exif, lng, lat, hintOf(taken, offsetTag, zone, conflict));
         } catch (Exception e) {
             // 不是图片、容器损坏、字段类型不对，都走这里
             log.debug("EXIF 读取失败，按无 EXIF 处理: {}", e.toString());
@@ -83,11 +119,45 @@ public class ExifReader {
      * 只有"时间可能是猜的"才给提示：原片写了时区偏移就是确定的，不必解释。
      * 这句会原样显示在确认界面上，所以要说得像人话。
      */
-    private String hintOf(Date taken, String offsetTag, TimeZone zone) {
+    private String hintOf(Date taken, String offsetTag, TimeZone zone, String conflict) {
+        // 字段打架的说明比"按本机推定"更有信息量，优先展示
+        if (conflict != null) {
+            return conflict;
+        }
         if (taken == null || offsetTag != null) {
             return null;
         }
         return "原片未写时区，按本机 " + offsetText(zone) + " 推定";
+    }
+
+    /**
+     * 两个时间字段的差是否"像是时区错位"。
+     *
+     * <p>判定条件写死成"差正好等于本机时区偏移、或它的两倍"：一个是漏加时区，
+     * 两个是加了两次（工具链最典型的两种错法）。**不**用"差是 8 的倍数"这种宽口径——
+     * 那会把"两小时前用修图软件另存过"也判进来。</p>
+     *
+     * <p>本机在 UTC（偏移 0）时直接返回 false：这种情况下 8 小时的差不可能来自时区换算。</p>
+     */
+    static boolean looksLikeZoneShift(long absMinutes, int localOffsetHours) {
+        if (localOffsetHours == 0) {
+            return false;
+        }
+        long shift = Math.abs((long) localOffsetHours) * 60L;
+        return absMinutes == shift || absMinutes == shift * 2;
+    }
+
+    /** EXIF 的墙钟时间：{@code 2026:10:11 18:14:47}。 */
+    private LocalDateTime wallTime(Directory directory, int tag) {
+        String raw = stringOrNull(directory, tag);
+        if (raw == null) {
+            return null;
+        }
+        try {
+            return LocalDateTime.parse(raw, WALL_CLOCK);
+        } catch (DateTimeParseException e) {
+            return null;
+        }
     }
 
     /** EXIF 写的形如 {@code +08:00}；脏值（空、乱码、缺冒号）一律退回本机时区。 */

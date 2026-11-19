@@ -1,6 +1,7 @@
 package com.hc.lifemap.media.image;
 
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 import javax.imageio.ImageIO;
@@ -72,5 +73,41 @@ class ExifReaderTest {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         ImageIO.write(image, "png", out);
         return out.toByteArray();
+    }
+
+    @Nested
+    @DisplayName("时间字段打架的判定")
+    class ZoneShift {
+
+        @Test
+        @DisplayName("差正好一个时区偏移：判为时区错位（vivo 视频截图那种）")
+        void exactlyOneShift() {
+            assertTrue(ExifReader.looksLikeZoneShift(8 * 60, 8));
+        }
+
+        @Test
+        @DisplayName("差两个时区偏移：判为加了两次")
+        void doubleShift() {
+            assertTrue(ExifReader.looksLikeZoneShift(16 * 60, 8));
+        }
+
+        @Test
+        @DisplayName("差几分钟不是时区问题——那多半是编辑后另存")
+        void smallGapIsNotZoneShift() {
+            assertFalse(ExifReader.looksLikeZoneShift(5, 8));
+            assertFalse(ExifReader.looksLikeZoneShift(42, 8));
+        }
+
+        @Test
+        @DisplayName("差 8 小时但本机在 UTC+9：不是本机偏移，不判")
+        void onlyMatchesLocalOffset() {
+            assertFalse(ExifReader.looksLikeZoneShift(8 * 60, 9));
+        }
+
+        @Test
+        @DisplayName("本机在 UTC：任何小时差都不可能是时区换算")
+        void utcHostNeverMatches() {
+            assertFalse(ExifReader.looksLikeZoneShift(8 * 60, 0));
+        }
     }
 }
