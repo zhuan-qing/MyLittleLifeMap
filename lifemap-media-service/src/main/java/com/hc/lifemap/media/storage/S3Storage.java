@@ -1,11 +1,18 @@
 package com.hc.lifemap.media.storage;
 
 import com.hc.lifemap.media.config.S3Properties;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.Delete;
 import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
+import software.amazon.awssdk.services.s3.model.DeleteObjectsRequest;
+import software.amazon.awssdk.services.s3.model.DeleteObjectsResponse;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
+import software.amazon.awssdk.services.s3.model.ObjectIdentifier;
+import software.amazon.awssdk.services.s3.model.S3Error;
 
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
@@ -17,6 +24,7 @@ import software.amazon.awssdk.services.s3.presigner.model.GetObjectPresignReques
 import java.io.InputStream;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -27,6 +35,11 @@ import java.util.List;
  */
 @Component
 public class S3Storage {
+
+    private static final Logger log = LoggerFactory.getLogger(S3Storage.class);
+
+    /** S3 单次批量删除上限：协议与 SDK 都卡在 1000。 */
+    private static final int DELETE_BATCH = 1000;
 
     private final S3Client client;
     private final S3Presigner presigner;
@@ -98,6 +111,55 @@ public class S3Storage {
                     .build());
         } catch (Exception e) {
             throw new StorageException("删除对象失败: " + key, e);
+        }
+    }
+
+    /**
+     * 批量删除，返回**失败**的 key（成功的不会出现在结果里）。
+     *
+     * <p>为什么要有它：撤销一个 200 张的批次是 600 个对象，逐个 {@code deleteObject}
+     * 就是 600 次往返——本地 RustFS 也要几秒，真上了云会直接超时。</p>
+     *
+     * <p>整批请求失败时把这一批 key 原样返回，而不是抛异常：调用方已经软删了记录，
+     * 对象删不掉只能留给对账任务收尾（与 {@code PhotoCommandService} 同一口径）。
+     * 抛出去会让"照片记录已删、对象没删"这个可恢复状态变成一个 500。</p>
+     */
+    public List<String> removeAll(Collection<String> keys) {
+        List<String> failed = new ArrayList<>();
+        List<String> chunk = new ArrayList<>(DELETE_BATCH);
+
+        for (String key : keys) {
+            if (key == null || key.isBlank()) {
+                continue;
+            }
+            chunk.add(key);
+            if (chunk.size() >= DELETE_BATCH) {
+                failed.addAll(deleteChunk(chunk));
+                chunk.clear();
+            }
+        }
+        if (!chunk.isEmpty()) {
+            failed.addAll(deleteChunk(chunk));
+        }
+        return failed;
+    }
+
+    private List<String> deleteChunk(List<String> keys) {
+        try {
+            DeleteObjectsResponse response = client.deleteObjects(DeleteObjectsRequest.builder()
+                    .bucket(properties.bucket())
+                    .delete(Delete.builder()
+                            .objects(keys.stream()
+                                    .map(key -> ObjectIdentifier.builder().key(key).build())
+                                    .toList())
+                            // quiet 只回失败项：成功的那几百条没必要传回来
+                            .quiet(true)
+                            .build())
+                    .build());
+            return response.errors().stream().map(S3Error::key).toList();
+        } catch (Exception e) {
+            log.warn("批量删除失败，{} 个对象留给对账: {}", keys.size(), e.toString());
+            return new ArrayList<>(keys);
         }
     }
 

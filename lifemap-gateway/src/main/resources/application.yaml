@@ -70,7 +70,7 @@ spring:
           uri: lb://media-service
           predicates:
             - Path=/api/import/**
-            - Method=POST,GET
+            - Method=POST,GET,DELETE
         # 2) 地点、地理编码、登录（place-service）。
         #    /api/login 是精确路径，不用 /**：登录只有一个端点。
         - id: place-service

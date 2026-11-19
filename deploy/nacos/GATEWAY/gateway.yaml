@@ -34,7 +34,7 @@ spring:
           uri: lb://media-service
           predicates:
             - Path=/api/import/**
-            - Method=POST,GET
+            - Method=POST,GET,DELETE
         # 地点、地理编码、登录走 place-service
         # （/api/export 单独一条，见下：它需要一条长得多的响应超时）
         - id: place-service

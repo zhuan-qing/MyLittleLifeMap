@@ -10,6 +10,7 @@ import com.hc.lifemap.media.service.PhotoUploadService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -77,6 +78,17 @@ public class ImportController {
     @GetMapping("/batches/{id}")
     public ApiResponse<ImportBatchVO> detail(@PathVariable long id) {
         return ApiResponse.ok(batchService.detail(id));
+    }
+
+    /**
+     * 放弃这一批：软删照片、释放对象、批次置撤销。
+     *
+     * <p>幂等——重复调用也是成功。已确认的批次会被拒（那些照片已经绑到记录上了）。</p>
+     */
+    @DeleteMapping("/batches/{id}")
+    public ApiResponse<Void> revoke(@PathVariable long id) {
+        batchService.revoke(id);
+        return ApiResponse.ok();
     }
 
     /* ---------- 与 PhotoController 同一套拒绝口径 ---------- */

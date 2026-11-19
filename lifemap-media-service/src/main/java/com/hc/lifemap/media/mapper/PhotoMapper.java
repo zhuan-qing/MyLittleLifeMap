@@ -115,4 +115,18 @@ public interface PhotoMapper extends BaseMapper<Photo> {
             WHERE place_id = #{placeId} AND deleted_at IS NULL
             """)
     int softDeleteByPlaceId(@Param("placeId") long placeId, @Param("deletedAt") OffsetDateTime deletedAt);
+
+    /**
+     * 把一个批次下的有效照片一次标记软删（T15 撤销用）。
+     *
+     * <p>与 {@link #softDeleteByPlaceId} 同一写法：一条 {@code UPDATE} 要么全标、要么一行不动。
+     * 带 {@code deleted_at IS NULL}，所以重复撤销不会改动已删的行。</p>
+     *
+     * @return 本次真正被标记的行数，已软删的不计
+     */
+    @Update("""
+            UPDATE photo SET deleted_at = #{deletedAt}
+            WHERE batch_id = #{batchId} AND deleted_at IS NULL
+            """)
+    int softDeleteByBatchId(@Param("batchId") long batchId, @Param("deletedAt") OffsetDateTime deletedAt);
 }

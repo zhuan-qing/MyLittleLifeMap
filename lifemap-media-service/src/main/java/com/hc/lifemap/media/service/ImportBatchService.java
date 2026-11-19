@@ -1,5 +1,6 @@
 package com.hc.lifemap.media.service;
 
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.hc.lifemap.common.api.ErrorCode;
 import com.hc.lifemap.media.dto.ImportBatchVO;
 import com.hc.lifemap.media.dto.ImportPhotoVO;
@@ -9,14 +10,18 @@ import com.hc.lifemap.media.entity.Photo;
 import com.hc.lifemap.media.mapper.ImportBatchMapper;
 import com.hc.lifemap.media.mapper.PhotoMapper;
 import com.hc.lifemap.media.storage.PhotoUrlResolver;
+import com.hc.lifemap.media.storage.S3Storage;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.time.Duration;
 import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Objects;
+import java.util.stream.Stream;
 
 /**
  * 导入批次（V2-B / T14）：开批次、逐张暂存、查进度。
@@ -42,17 +47,23 @@ public class ImportBatchService {
     /** 批次有效期。过期由对账任务清理（T15）：用户传完就忘，不能一直占着桶。 */
     private static final Duration TTL = Duration.ofHours(24);
 
+    /** 单次清理的批次数上限：一批 200 张要删 600 个对象，一次扫太多会把任务拖长。 */
+    private static final int EXPIRED_PER_RUN = 20;
+
     private final ImportBatchMapper batchMapper;
     private final PhotoMapper photoMapper;
     private final PhotoUploadService uploadService;
     private final PhotoUrlResolver urlResolver;
+    private final S3Storage storage;
 
     public ImportBatchService(ImportBatchMapper batchMapper, PhotoMapper photoMapper,
-                              PhotoUploadService uploadService, PhotoUrlResolver urlResolver) {
+                              PhotoUploadService uploadService, PhotoUrlResolver urlResolver,
+                              S3Storage storage) {
         this.batchMapper = batchMapper;
         this.photoMapper = photoMapper;
         this.uploadService = uploadService;
         this.urlResolver = urlResolver;
+        this.storage = storage;
     }
 
     /**
@@ -120,6 +131,68 @@ public class ImportBatchService {
                 items.size(),
                 batch.getExpiresAt() == null ? null : batch.getExpiresAt().toString(),
                 items);
+    }
+
+    /**
+     * 撤销一个批次：软删照片 → 删三个对象 → 批次置撤销。
+     *
+     * <p>顺序不能反：先标记记录再删对象。反过来的话，删对象成功但软删失败，库里会留下
+     * "有记录、图 404"的行——那正是 {@code PhotoCommandService} 一直避免的状态。</p>
+     *
+     * <p><b>对象删失败不回滚</b>：记录已经标记删除了，对象删不掉只是多占点空间，
+     * 下一轮对账会扫到（{@code selectLiveKeys} 不再包含它们）。抛出去会让用户点一次
+     * "放弃"就收到 500，而他真正想要的"这批不要了"其实已经生效。</p>
+     *
+     * <p>幂等：已撤销的再调一次直接返回；已确认的拒绝——那些照片已经绑到记录上了。</p>
+     */
+    @Transactional
+    public void revoke(long batchId) {
+        ImportBatch batch = requireBatch(batchId);
+        int status = batch.getStatus() == null ? ImportBatch.PENDING : batch.getStatus();
+
+        if (status == ImportBatch.CONFIRMED) {
+            throw rejected(ErrorCode.BAD_REQUEST, "这批照片已经确认成记录了，不能再撤销");
+        }
+        if (status == ImportBatch.REVOKED) {
+            return;
+        }
+
+        List<Photo> photos = photoMapper.selectByBatchId(batchId);
+        photoMapper.softDeleteByBatchId(batchId, OffsetDateTime.now());
+
+        List<String> keys = photos.stream()
+                .flatMap(photo -> Stream.of(photo.getObjectKey(), photo.getWebpKey(), photo.getThumbKey()))
+                .filter(Objects::nonNull)
+                .toList();
+        List<String> failed = storage.removeAll(keys);
+
+        batchMapper.update(null, Wrappers.<ImportBatch>lambdaUpdate()
+                .eq(ImportBatch::getId, batchId)
+                .set(ImportBatch::getStatus, ImportBatch.REVOKED));
+
+        log.info("批次已撤销: id={} photos={} objects={} 未删成={}",
+                batchId, photos.size(), keys.size(), failed.size());
+    }
+
+    /**
+     * 本轮要清理的过期批次 id。
+     *
+     * <p>只查 id：一次 20 批 × 200 张，把整行读出来没有意义。{@code LIMIT} 用常量拼，
+     * 不接外部参数——{@code last()} 拼字符串本来就有注入风险，只有常量是安全的。</p>
+     *
+     * <p>为什么要由 job 逐个调 {@link #revoke}，而不是在这里循环：同类内部调用不走 Spring
+     * 代理，{@code @Transactional} 会静默失效。跨 bean 调用才是接上事务的方式。</p>
+     */
+    public List<Long> expiredBatchIds() {
+        return batchMapper.selectList(Wrappers.<ImportBatch>lambdaQuery()
+                        .select(ImportBatch::getId)
+                        .eq(ImportBatch::getStatus, ImportBatch.PENDING)
+                        .lt(ImportBatch::getExpiresAt, OffsetDateTime.now())
+                        .orderByAsc(ImportBatch::getExpiresAt)
+                        .last("LIMIT " + EXPIRED_PER_RUN))
+                .stream()
+                .map(ImportBatch::getId)
+                .toList();
     }
 
     private ImportBatch requireBatch(long batchId) {

@@ -1,5 +1,7 @@
 package com.hc.lifemap.media.service;
 
+import com.baomidou.mybatisplus.core.MybatisConfiguration;
+import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.hc.lifemap.common.api.ErrorCode;
 import com.hc.lifemap.media.dto.ImportBatchVO;
 import com.hc.lifemap.media.entity.ImportBatch;
@@ -7,6 +9,9 @@ import com.hc.lifemap.media.entity.Photo;
 import com.hc.lifemap.media.mapper.ImportBatchMapper;
 import com.hc.lifemap.media.mapper.PhotoMapper;
 import com.hc.lifemap.media.storage.PhotoUrlResolver;
+import com.hc.lifemap.media.storage.S3Storage;
+import org.apache.ibatis.builder.MapperBuilderAssistant;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -26,7 +31,10 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -51,11 +59,25 @@ class ImportBatchServiceTest {
     @Mock
     private PhotoUrlResolver urlResolver;
 
+    @Mock
+    private S3Storage storage;
+
     private ImportBatchService service;
 
     @BeforeEach
     void setUp() {
-        service = new ImportBatchService(batchMapper, photoMapper, uploadService, urlResolver);
+        service = new ImportBatchService(batchMapper, photoMapper, uploadService, urlResolver, storage);
+    }
+
+    /**
+     * 纯 Mockito 里没有 MyBatis 启动流程，{@code LambdaUpdateWrapper} 解析
+     * {@code ImportBatch::getStatus} 时找不到 TableInfo 会抛
+     * "can not find lambda cache"。手动注册一次即可，生产环境由 mapper 扫描完成这步。
+     */
+    @BeforeAll
+    static void registerTableInfo() {
+        MapperBuilderAssistant assistant = new MapperBuilderAssistant(new MybatisConfiguration(), "");
+        TableInfoHelper.initTableInfo(assistant, ImportBatch.class);
     }
 
     @Test
@@ -171,6 +193,48 @@ class ImportBatchServiceTest {
         assertEquals(ErrorCode.NOT_FOUND, e.errorCode());
     }
 
+    /* ---------- 撤销（T15） ---------- */
+
+    @Test
+    @DisplayName("撤销：软删记录、批量删三个对象、批次置撤销")
+    void revokeDeletesPhotosAndObjects() {
+        when(batchMapper.selectById(1L)).thenReturn(pending(OffsetDateTime.now().plusHours(1)));
+        when(photoMapper.selectByBatchId(1L)).thenReturn(List.of(photo(7L, 0, 120.1, 30.2)));
+
+        service.revoke(1L);
+
+        verify(photoMapper).softDeleteByBatchId(eq(1L), any(OffsetDateTime.class));
+        // 一张照片三个对象：原图 + webp + 缩略图
+        verify(storage).removeAll(argThat(keys -> keys.size() == 3));
+        verify(batchMapper).update(any(), any());
+    }
+
+    @Test
+    @DisplayName("已确认的批次不能撤销——那些照片已经绑到记录上了")
+    void revokeRejectsConfirmedBatch() {
+        ImportBatch confirmed = pending(OffsetDateTime.now().plusHours(1));
+        confirmed.setStatus(ImportBatch.CONFIRMED);
+        when(batchMapper.selectById(1L)).thenReturn(confirmed);
+
+        PhotoUploadService.PhotoRejected e = assertThrows(PhotoUploadService.PhotoRejected.class,
+                () -> service.revoke(1L));
+
+        assertEquals(ErrorCode.BAD_REQUEST, e.errorCode());
+    }
+
+    @Test
+    @DisplayName("重复撤销是幂等的：不再删照片、不再删对象")
+    void revokeIsIdempotent() {
+        ImportBatch revoked = pending(OffsetDateTime.now().plusHours(1));
+        revoked.setStatus(ImportBatch.REVOKED);
+        when(batchMapper.selectById(1L)).thenReturn(revoked);
+
+        service.revoke(1L);
+
+        verify(photoMapper, never()).softDeleteByBatchId(anyLong(), any());
+        verify(storage, never()).removeAll(any());
+    }
+
     /* ---------- 辅助 ---------- */
 
     private static ImportBatch pending(OffsetDateTime expiresAt) {
@@ -189,6 +253,9 @@ class ImportBatchServiceTest {
         photo.setTakenAt(OffsetDateTime.parse("2026-10-02T10:14:47+08:00"));
         photo.setLngWgs(lng == null ? null : BigDecimal.valueOf(lng));
         photo.setLatWgs(lat == null ? null : BigDecimal.valueOf(lat));
+        // 三个对象都要有：撤销时按这三个 key 批量删
+        photo.setObjectKey("originals/a.jpg");
+        photo.setWebpKey("webp/a.webp");
         photo.setThumbKey("thumbs/a.webp");
         return photo;
     }
