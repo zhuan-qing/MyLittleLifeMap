@@ -105,6 +105,8 @@ scripts/*.cmd               dev-up / dev-down / backup / install-backup-task 的
 - `media_db`：`photo`，只有 media-service 能写
 - `stats` 无自有库——点亮是查询结果不是状态，不建点亮表（dev_doc §1）
 - 跨服务取数一律走 API，禁止跨库 JOIN。stats 要 adcode 就调 `GET /internal/places/codes`
+- 反向的失效同理：place 新增/修改/软删成功后调 `DELETE /internal/stats/lightup` 清点亮快照。
+  不这么做的话，删掉记录后省份色块会亮到 TTL 到期（5 分钟）；调用失败只退化回 TTL，不影响写入
 
 ### Nacos 命名
 

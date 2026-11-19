@@ -16,10 +16,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * 点亮结果的 Redis 缓存：key {@code lifemap:stats:lightup:v2}，TTL 5 分钟。
  *
- * <p><b>为什么不主动失效</b>（dev_doc §9.4 T03 的取舍）：单用户场景下，新增/删除地点后
- * 最多 5 分钟才反映到点亮图上，用户完全能接受；为此让 place 在写路径上回调 stats
- * 或者发消息，换来的是两个服务的耦合与一堆失败重试。这笔账不划算——真到了多用户，
- * 缓存键和后端都得重做，那时再引入失效机制。</p>
+ * <p><b>失效由 place 的写路径触发</b>（B4 修正了 T03 的取舍）：只靠 TTL 时，删掉一条记录后
+ * 省份色块还会亮最多 5 分钟——"加了不亮"用户能等，"删了还亮"会被当成数据没删掉。
+ * 现在 place 新增/修改/删除成功后调 {@code DELETE /internal/stats/lightup} 清掉这个 key，
+ * 下一次读直接重算。跨服务调用失败的代价仍然是退回 5 分钟 TTL，不会让写操作失败。</p>
+ *
+ * <p>因此这里的 {@link #evict()} 只负责"尽力清掉"，异常一律吞掉：清不掉是缓存问题，
+ * 不该反噬写入方。</p>
  *
  * <p><b>key 带版本号</b>：聚合口径一旦改（比如省从 2 位改 3 位），旧结果就是错的。
  * 换 {@code v1 → v2} 立刻生效，不必干等 5 分钟，也不必写一段一次性清理脚本。</p>
@@ -94,6 +97,28 @@ public class LightupCache {
             markHealthy();
         } catch (Exception e) {
             warnDegraded("写入", e);
+        }
+    }
+
+    /**
+     * 丢弃快照，让下一次读重新聚合（B4）。
+     *
+     * <p>由 place 的写路径经 {@code /internal/stats/lightup} 调用。**不抛异常**：
+     * 调用方刚写完一条记录，缓存清不掉只能退化成"最多 5 分钟不一致"，
+     * 让删除接口因此失败才是真正的倒退。</p>
+     *
+     * <p>返回是否清成功，只为让内部接口的日志能区分"真删了"和"Redis 不在"——
+     * 对调用方没有语义，它不需要据此重试。</p>
+     */
+    public boolean evict() {
+        try {
+            redis.delete(key);
+            markHealthy();
+            log.debug("点亮缓存已失效 key={}", key);
+            return true;
+        } catch (Exception e) {
+            warnDegraded("删除", e);
+            return false;
         }
     }
 

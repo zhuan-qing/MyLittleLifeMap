@@ -9,6 +9,7 @@ import com.hc.lifemap.place.dto.PlaceUpdateRequest;
 import com.hc.lifemap.place.dto.PlaceVO;
 import com.hc.lifemap.place.service.PlaceCommandService;
 import com.hc.lifemap.place.service.PlaceQueryService;
+import com.hc.lifemap.place.service.StatsCacheInvalidator;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -31,6 +32,11 @@ import java.util.List;
  *
  * <p>参数一律用 {@code defaultValue} 给默认值而不是 {@code required=true}：
  * 前端首屏就是不带参数的裸请求，缺省不该变成一次错误提示。</p>
+ *
+ * <p><b>三个写接口成功后都会让 stats 的点亮快照失效</b>（B4）：省份点亮是从 place 聚合出来的，
+ * 而 stats 侧有 5 分钟缓存。不主动清，"删掉最后一条记录"之后色块还会亮好几分钟。
+ * 放在 controller 而不是 service，是因为 {@code delete} 的事务在 service 方法上——
+ * 这里被调用时事务已经提交，不会把未提交的旧数据重新聚合进快照。</p>
  */
 @RestController
 @RequestMapping("/api/places")
@@ -38,10 +44,13 @@ public class PlaceController {
 
     private final PlaceQueryService placeQueryService;
     private final PlaceCommandService placeCommandService;
+    private final StatsCacheInvalidator statsCacheInvalidator;
 
-    public PlaceController(PlaceQueryService placeQueryService, PlaceCommandService placeCommandService) {
+    public PlaceController(PlaceQueryService placeQueryService, PlaceCommandService placeCommandService,
+                           StatsCacheInvalidator statsCacheInvalidator) {
         this.placeQueryService = placeQueryService;
         this.placeCommandService = placeCommandService;
+        this.statsCacheInvalidator = statsCacheInvalidator;
     }
 
     /**
@@ -93,13 +102,19 @@ public class PlaceController {
      */
     @PostMapping
     public ApiResponse<PlaceVO> create(@Valid @RequestBody PlaceCreateRequest request) {
-        return ApiResponse.ok(placeCommandService.create(request));
+        PlaceVO created = placeCommandService.create(request);
+        // 先落库再失效：反过来的话，并发读仍可能把旧快照写回缓存
+        statsCacheInvalidator.evictQuietly();
+        return ApiResponse.ok(created);
     }
 
     /** 局部更新：只改请求里出现的字段，其余保持原值。 */
     @PutMapping("/{id}")
     public ApiResponse<PlaceVO> update(@PathVariable long id, @Valid @RequestBody PlaceUpdateRequest request) {
-        return ApiResponse.ok(placeCommandService.update(id, request));
+        PlaceVO updated = placeCommandService.update(id, request);
+        // 改 adcode 会同时影响省和市两级，清整份快照而不是按区域算增量
+        statsCacheInvalidator.evictQuietly();
+        return ApiResponse.ok(updated);
     }
 
     /**
@@ -110,7 +125,10 @@ public class PlaceController {
      */
     @DeleteMapping("/{id}")
     public ApiResponse<Void> delete(@PathVariable long id) {
+        // service 返回时事务已提交（@Transactional 在 service 方法上），此后清缓存才是安全的
         placeCommandService.delete(id);
+        // 幂等语义不受影响：重复删虽然只打了一次标记，但每次都清缓存，代价只是一次 DELETE key
+        statsCacheInvalidator.evictQuietly();
         return ApiResponse.ok();
     }
 }
