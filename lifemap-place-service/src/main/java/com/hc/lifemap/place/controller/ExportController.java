@@ -1,6 +1,8 @@
 package com.hc.lifemap.place.controller;
 
+import com.hc.lifemap.common.api.ApiResponse;
 import com.hc.lifemap.common.constant.HeaderConstants;
+import com.hc.lifemap.place.dto.ExportPreviewVO;
 import com.hc.lifemap.place.service.ExportService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -21,7 +23,8 @@ import java.time.format.DateTimeFormatter;
 /**
  * 全量导出（P6-T02 / B1）：{@code GET /api/export} → 一个 zip（{@code index.html} +
  * {@code data/place.json} + {@code photos/} + {@code thumbs/} + {@code README.md}）。
- * 包内布局见 {@code ExportLayout}。
+ * 包内布局见 {@code ExportLayout}；下载前另有 {@code GET /api/export/preview}
+ * 给出同样的分组与体积，参数与导出一一对应。
  *
  * <p>三条约定：</p>
  * <ol>
@@ -96,8 +99,34 @@ public class ExportController {
         return ResponseEntity.ok()
                 .contentType(MediaType.parseMediaType("application/zip"))
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + fileName + "\"")
+                // 预演给的是"大约多大"，这两个头给的是这一包**准数**：
+                // 没有它们，前端只能看着 chunked 的字节流猜进度
+                .header("X-Export-Photos", String.valueOf(plan.photoCount()))
+                .header("X-Export-Bytes", String.valueOf(plan.originalBytes()))
                 // 导出的是一份快照，不要让浏览器/代理缓存它
                 .header(HttpHeaders.CACHE_CONTROL, "no-store")
                 .body(body);
+    }
+
+    /**
+     * 预演：同样的筛选条件，返回分组、条数、体积与提醒，不写任何字节。
+     *
+     * <p>为什么不复用 {@code /export}：下载是一条一次性的流，流开始之后前端只知道收到了几 MB，
+     * 不知道"这里面是哪几次旅行"。而"要不要下载"这个决定必须在流开始**之前**做完。</p>
+     *
+     * <p>实现上是把 {@code prepare()} 的快照序列化一次：这一步本来就在发响应头之前做，
+     * 否则 media 挂掉时没法返回 JSON 错误。所以预演几乎不花额外成本。</p>
+     */
+    @GetMapping("/export/preview")
+    public ApiResponse<ExportPreviewVO> preview(
+            @RequestParam(required = false) Integer year,
+            @RequestParam(required = false) Integer month,
+            @RequestParam(required = false) String province,
+            @RequestParam(required = false) String city,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) String rating,
+            @RequestParam(required = false) String has) {
+        return ApiResponse.ok(exportService.preview(
+                new ExportService.Filters(year, month, province, city, keyword, rating, has)));
     }
 }

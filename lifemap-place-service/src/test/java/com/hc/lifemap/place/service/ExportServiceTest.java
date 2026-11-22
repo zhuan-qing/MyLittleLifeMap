@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.hc.lifemap.place.client.MediaExportPhoto;
 import com.hc.lifemap.place.client.MediaPhotoClient;
+import com.hc.lifemap.place.dto.ExportPreviewVO;
 import com.hc.lifemap.place.entity.Place;
 import com.hc.lifemap.place.exception.BizException;
 import com.hc.lifemap.place.mapper.PlaceMapper;
@@ -32,6 +33,7 @@ import java.util.zip.ZipInputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -484,6 +486,73 @@ class ExportServiceTest {
         assertEquals(folder.replaceAll("/$", ""), info.get("folder").asText());
         assertEquals(1, info.get("photos").size());
         assertEquals(folder + "2026-10-03_1257-001.jpg", info.get("photos").get(0).get("file").asText());
+    }
+
+    @Test
+    @DisplayName("预演：按 年-月-城市 分组、顺序即目录顺序、缺日期排最后，未挂地点的照片会提醒")
+    void previewGroupsByMonthAndCity() {
+        Place kyoto = place(1, "清水寺", LocalDate.of(2026, 10, 3));
+        kyoto.setCity("京都市");
+        Place fushimi = place(2, "伏见稻荷", LocalDate.of(2026, 10, 3));
+        fushimi.setCity("京都市");
+        Place hangzhou = place(3, "西湖", LocalDate.of(2026, 10, 20));
+        hangzhou.setCity("杭州市");
+        Place undated = place(4, "玉龙雪山", null);
+        undated.setCity("丽江市");
+
+        when(placeMapper.selectList(any())).thenReturn(List.of(kyoto, fushimi, hangzhou, undated));
+        when(mediaPhotoClient.allForExport()).thenReturn(List.of(
+                photo(11, 1, "originals/a.jpg"),
+                photo(12, 1, "originals/b.jpg"),
+                photo(31, 3, "originals/c.jpg"),
+                new MediaExportPhoto(99L, null, "originals/orphan.jpg", null, 1, 1, 1L, null, null)));
+
+        ExportPreviewVO preview = newService().preview(new ExportService.Filters(null, null, null, null, null, null, null));
+
+        assertEquals(4, preview.counts().places());
+        assertEquals(3, preview.counts().photos());
+        assertEquals(1, preview.counts().unassignedPhotos(), "没挂地点的照片不静默消失，要数出来");
+        assertEquals(3, preview.groups().size());
+
+        ExportPreviewVO.GroupVO kyotoGroup = preview.groups().get(0);
+        assertEquals(2026, kyotoGroup.year());
+        assertEquals(10, kyotoGroup.month());
+        assertEquals("京都市", kyotoGroup.city());
+        assertEquals(2, kyotoGroup.places());
+        assertEquals(2, kyotoGroup.photos());
+        assertEquals("photos/2026/2026-10/2026-10-03_01_清水寺", kyotoGroup.items().get(0).folder());
+        assertEquals("photos/2026/2026-10/2026-10-03_02_伏见稻荷", kyotoGroup.items().get(1).folder(),
+                "同日两站按 01/02 定序，预演与真包用同一套规则");
+
+        ExportPreviewVO.GroupVO undatedGroup = preview.groups().get(2);
+        assertNull(undatedGroup.year(), "缺日期的分组没有年月，不能编一个");
+        assertEquals("玉龙雪山", undatedGroup.items().get(0).name());
+
+        // 体积：原图是精确求和，缩略图按经验值估
+        assertEquals(3 * 993_868L, preview.sizes().originals());
+        assertEquals(3 * 45_000L, preview.sizes().thumbs());
+        assertEquals(preview.sizes().originals() + preview.sizes().thumbs(), preview.sizes().estimated());
+        assertTrue(preview.warnings().stream().anyMatch(w -> w.contains("还没挂到地点")));
+    }
+
+    @Test
+    @DisplayName("基线：data/export-state.json 记下这次导出了哪些地点与照片")
+    void exportStateRecordsTheBaseline() throws IOException {
+        when(placeMapper.selectList(any())).thenReturn(List.of(place(1, "西湖", LocalDate.of(2026, 10, 3))));
+        when(mediaPhotoClient.allForExport()).thenReturn(List.of(
+                photo(11, 1, "originals/a.jpg"), photo(12, 1, "originals/b.jpg")));
+        when(mediaPhotoClient.streamOriginal(any(), any())).thenReturn(streamOf(new byte[]{1}));
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        newService().writeArchive(out);
+
+        JsonNode state = MAPPER.readTree(text(unzip(out.toByteArray()), "data/export-state.json"));
+        assertEquals(1, state.get("version").asInt());
+        assertEquals(1, state.get("counts").get("places").asInt());
+        assertEquals(2, state.get("counts").get("photos").asInt());
+        assertEquals(1, state.get("placeIds").get(0).asLong());
+        assertEquals(11, state.get("photoIds").get(0).asLong());
+        assertEquals(12, state.get("photoIds").get(1).asLong());
     }
 
     /**

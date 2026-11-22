@@ -7,6 +7,7 @@ import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.hc.lifemap.common.api.ErrorCode;
 import com.hc.lifemap.place.client.MediaExportPhoto;
 import com.hc.lifemap.place.client.MediaPhotoClient;
+import com.hc.lifemap.place.dto.ExportPreviewVO;
 import com.hc.lifemap.place.entity.Place;
 import com.hc.lifemap.place.exception.BizException;
 import com.hc.lifemap.place.mapper.PlaceMapper;
@@ -150,6 +151,98 @@ public class ExportService {
     }
 
     /**
+     * 预演：把 {@link #prepare(Filters)} 的快照整理成"人类能看懂的分组"。
+     *
+     * <p>不读盘、不写盘、不改状态。它存在的唯一理由是让用户在下载前看到
+     * "哪些年、哪几次到访、多少张、大约多大"，而不是下载完再解压着数。</p>
+     *
+     * <p>分组键是 <b>年-月-城市</b>，与包内目录同源：分组里每条的 {@code folder}
+     * 直接取 {@link ExportLayout} 的结果，前端不再自己拼日期规则——拼错一次，
+     * 预览里的路径就和真包里的不一样了。</p>
+     */
+    public ExportPreviewVO preview(Filters filters) {
+        Plan plan = prepare(filters);
+        Map<Long, Integer> daySequences = ExportLayout.daySequences(plan.places());
+        OffsetDateTime now = OffsetDateTime.now().withNano(0);
+
+        int missingThumbs = 0;
+        int withoutPhotos = 0;
+        for (Place place : plan.places()) {
+            List<MediaExportPhoto> photos = plan.photosByPlace().getOrDefault(place.getId(), List.of());
+            if (photos.isEmpty()) {
+                withoutPhotos++;
+            }
+            missingThumbs += (int) photos.stream()
+                    .filter(photo -> photo.thumbKey() == null || photo.thumbKey().isBlank())
+                    .count();
+        }
+
+        Map<String, List<Place>> byGroup = plan.places().stream()
+                .collect(Collectors.groupingBy(ExportService::groupKey, LinkedHashMap::new, Collectors.toList()));
+        List<ExportPreviewVO.GroupVO> groups = byGroup.entrySet().stream()
+                .sorted(Comparator
+                        .comparing((Map.Entry<String, List<Place>> entry) -> entry.getValue().get(0).getVisitedOn(),
+                                Comparator.nullsLast(Comparator.naturalOrder()))
+                        .thenComparing(entry -> blankToEmpty(entry.getValue().get(0).getCity())))
+                .map(entry -> groupOf(entry.getKey(), entry.getValue(), plan, daySequences))
+                .toList();
+
+        long originals = plan.originalBytes();
+        long thumbs = plan.photoCount() * THUMB_ESTIMATE_BYTES;
+        List<String> warnings = new ArrayList<>();
+        if (plan.unassignedPhotos() > 0) {
+            warnings.add("有 " + plan.unassignedPhotos() + " 张照片还没挂到地点（导入确认之前），这次不会进包。");
+        }
+        if (missingThumbs > 0) {
+            warnings.add("其中 " + missingThumbs + " 张没有缩略图，画廊会直接加载原图，滚动会慢一些。");
+        }
+        if (withoutPhotos > 0) {
+            warnings.add("有 " + withoutPhotos + " 处记录没有照片，包里只会有记录本身。");
+        }
+
+        return new ExportPreviewVO(ExportLayout.SCHEMA_VERSION, now,
+                new ExportPreviewVO.Counts(plan.places().size(), plan.photoCount(),
+                        plan.unassignedPhotos(), missingThumbs),
+                new ExportPreviewVO.Sizes(originals, thumbs, originals + thumbs),
+                groups, warnings);
+    }
+
+    /** 年-月-城市；缺日期用 {@code 0000-00} 占位（只用于分组，排序另外按日期 nullsLast）。 */
+    private static String groupKey(Place place) {
+        LocalDate date = place.getVisitedOn();
+        String month = date == null ? "0000-00" : String.format("%04d-%02d", date.getYear(), date.getMonthValue());
+        return month + "|" + blankToEmpty(place.getCity());
+    }
+
+    private static String blankToEmpty(String value) {
+        return value == null ? "" : value;
+    }
+
+    private ExportPreviewVO.GroupVO groupOf(String key, List<Place> groupPlaces, Plan plan,
+                                            Map<Long, Integer> daySequences) {
+        List<ExportPreviewVO.ItemVO> items = new ArrayList<>(groupPlaces.size());
+        int photos = 0;
+        long bytes = 0;
+        for (Place place : groupPlaces) {
+            int daySeq = daySequences.getOrDefault(place.getId(), 1);
+            List<MediaExportPhoto> list = plan.photosByPlace().getOrDefault(place.getId(), List.of());
+            items.add(new ExportPreviewVO.ItemVO(place.getId(), place.getName(), place.getCity(),
+                    ExportLayout.placeFolder(place, daySeq), place.getVisitedOn(), daySeq,
+                    list.size(), place.getRating(), place.getNote()));
+            photos += list.size();
+            bytes += list.stream().mapToLong(photo -> photo.bytes() == null ? 0 : photo.bytes()).sum();
+        }
+        Place first = groupPlaces.get(0);
+        LocalDate date = first.getVisitedOn();
+        return new ExportPreviewVO.GroupVO(key, date == null ? null : date.getYear(),
+                date == null ? null : date.getMonthValue(), first.getCity(),
+                groupPlaces.size(), photos, bytes, items);
+    }
+
+    /** 缩略图字节数的经验值：480px webp 通常 30–60KB，取中间值给"预计体积"用。 */
+    private static final long THUMB_ESTIMATE_BYTES = 45_000;
+
+    /**
      * 导出快照：一次请求内不变，写完即弃。
      *
      * <p>{@code unassignedPhotos} 是"还没挂到任何地点"的照片数。它们不进包（包按地点组织），
@@ -266,6 +359,7 @@ public class ExportService {
         writeText(zip, ExportLayout.GALLERY_ENTRY, ExportDocs.gallery(manifestJson(manifest)));
         writeText(zip, ExportLayout.README_ENTRY, ExportDocs.readme(manifest, plan.originalBytes()));
         writeText(zip, ExportLayout.CSV_ENTRY, ExportDocs.photosCsv(manifest));
+        writeState(zip, manifest, plan);
         writeManifest(zip, ExportLayout.MANIFEST_ENTRY, manifest);
 
         // finish 写中央目录；out 本身不能关，关了就轮不到容器收尾
@@ -527,7 +621,33 @@ public class ExportService {
         zip.closeEntry();
     }
 
+    /**
+     * 本次导出的基线：哪些地点、哪些照片已经进过包。
+     *
+     * <p>它的用途是**下次**——"自上次导出以来新增了什么"必须有个可比对的锚点，
+     * 而人不会记得上次导到哪。存 id 而不是时间戳：时间戳只能回答"什么时候导的"，
+     * 回答不了"这两条记录当时在不在"，而删除与改日期都会让时间戳说谎。</p>
+     *
+     * <p>这一版只写基线、还**不支持**{@code since=} 增量导出（照片的创建时间还没进
+     * 导出清单）。写而不读，比写一个半准的增量语义强。</p>
+     */
+    private void writeState(ZipOutputStream zip, Manifest manifest, Plan plan) throws IOException {
+        List<Long> photoIds = plan.places().stream()
+                .flatMap(place -> plan.photosByPlace().getOrDefault(place.getId(), List.of()).stream())
+                .map(MediaExportPhoto::id)
+                .toList();
+        ExportState state = new ExportState(1, manifest.root(), manifest.exportedAt(), manifest.counts(),
+                plan.places().stream().map(Place::getId).toList(), photoIds);
+        writeText(zip, ExportLayout.STATE_ENTRY,
+                objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(state));
+    }
+
     /* ---------- 清单结构（record 直接就是 JSON 形状） ---------- */
+
+    /** 导出基线（{@code data/export-state.json}），供日后比对"新增了什么"。 */
+    public record ExportState(int version, String root, OffsetDateTime exportedAt, ManifestCounts counts,
+                              List<Long> placeIds, List<Long> photoIds) {
+    }
 
     public record Stats(int places, int photos, int missingPhotos) {
     }

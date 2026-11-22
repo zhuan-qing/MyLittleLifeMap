@@ -43,10 +43,12 @@ spring:
             - Path=/api/places/**,/api/geo/**,/api/login
         # 全量导出：500 张原图推到客户端可能跑几分钟，全局 10s 的响应超时会把它掐断。
         # metadata 的 response-timeout 只对这条路由生效，单位毫秒（30 分钟）。
+        # 预演（/api/export/preview）也挂在这条下：它虽然很快，但和导出共用一套筛选参数，
+        # 分成两条只会让"导出的条件"与"预演的条件"有两条互相漂移的入口。
         - id: place-export
           uri: lb://place-service
           predicates:
-            - Path=/api/export
+            - Path=/api/export,/api/export/**
           metadata:
             response-timeout: 1800000
         # 统计与点亮走 stats-service
