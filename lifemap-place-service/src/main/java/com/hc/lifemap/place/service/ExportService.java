@@ -1,7 +1,6 @@
 package com.hc.lifemap.place.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
-import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
@@ -20,6 +19,7 @@ import org.springframework.stereotype.Service;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -41,7 +41,11 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 /**
- * 全量导出（P6-T02）：{@code place.json} + {@code originals/...} 打成一个 zip，流式写出。
+ * 全量导出（P6-T02 / B1）：一个自解释的档案包，流式写出。
+ *
+ * <p>包内分四层：{@code index.html}（离线画廊）、{@code data/}（清单与表格）、
+ * {@code photos/}（原图，按 年/月/日期_序号_地点 分组）、{@code thumbs/}（480px 缩略图，
+ * 与 photos 同构）。路径规则全部收在 {@link ExportLayout} 里，本类只负责"按快照把字节写出去"。</p>
  *
  * <p>导出的意义是"数据只在本机，硬盘坏了就全没了"，所以它对失败的容忍度比任何页面都低：
  * 宁可整包失败，也不要给一个悄悄少了一半照片的 zip。</p>
@@ -56,10 +60,11 @@ import java.util.zip.ZipOutputStream;
  * 前者还能救回 99%，后者让人以为数据丢了。清单写在**最后**，就是为了让它的照片列表
  * 与包里真实存在的文件逐一对应，而不是先许愿再可能落空。</p>
  *
- * <p><b>文件名为什么没有中文</b>：zip 里的条目统一是 ASCII（{@code originals/p12/2026-10-03_01.png}）。
- * 中文条目在 Java 里会以 UTF-8 写入并置 EFS 标记，Windows 10/11 的资源管理器能认，但
- * 老版 WinRAR/7-Zip 与 GBK 环境仍可能解成乱码。地点名本来就不是文件名的一部分——
- * 它完整地写在 {@code place.json} 里，靠 JSON 关联，不靠目录名。</p>
+ * <p><b>目录用中文、文件名不用</b>：目录是给人扫的，
+ * {@code photos/2026/2026-10/2026-10-03_01_清水寺/} 一眼就是"那天第一站"；
+ * 文件名是给手机、NAS、网盘搬的，{@code 2026-10-03_0940-001.jpg} 在任何语言环境下
+ * 都按时间排。条目名一律 UTF-8（EFS 标记由 JDK 自动置），老解压器显示乱码时，
+ * 包内 {@code README.md} 给了处理办法。</p>
  */
 @Service
 public class ExportService {
@@ -135,8 +140,8 @@ public class ExportService {
         // 顺序与原先一致：先地点、后照片清单。media 挂掉时仍然在"还没写响应体"的阶段失败，
         // 前端拿到的是正常的 JSON 错误，而不是一个 0 字节的 zip。
         List<Place> all = loadPlaces();
-        Map<Long, List<MediaExportPhoto>> photos = loadPhotoIndex();
-        return new Plan(applyFilters(all, filters, photos), photos);
+        PhotoIndex index = loadPhotoIndex();
+        return new Plan(applyFilters(all, filters, index.byPlace()), index.byPlace(), index.unassigned());
     }
 
     /** 导出筛选条件；全部为 null / 空表示全量导出。字段名与前端 query 一一对应。 */
@@ -144,14 +149,55 @@ public class ExportService {
                           String keyword, String rating, String has) {
     }
 
-    /** 导出快照：一次请求内不变，写完即弃。 */
-    public record Plan(List<Place> places, Map<Long, List<MediaExportPhoto>> photosByPlace) {
+    /**
+     * 导出快照：一次请求内不变，写完即弃。
+     *
+     * <p>{@code unassignedPhotos} 是"还没挂到任何地点"的照片数。它们不进包（包按地点组织），
+     * 但必须被数出来：回执里写「跳过 3 张」比让用户以为照片丢了要好。</p>
+     */
+    public record Plan(List<Place> places, Map<Long, List<MediaExportPhoto>> photosByPlace,
+                       int unassignedPhotos) {
+
+        /**
+         * 本次真正要写进包的照片数。
+         *
+         * <p>按 {@code places} 求和而不是把 {@code photosByPlace} 全加起来：筛选导出时
+         * 索引里还留着没被选中的地点的照片，直接求和会让回执写着「1,286 张」而包里只有 179 张。</p>
+         */
+        public int photoCount() {
+            return places.stream().mapToInt(place -> photosByPlace.getOrDefault(place.getId(), List.of()).size()).sum();
+        }
+
+        /** 原图总字节数，用于"预计体积"。缩略图另算，量级差两个数量级。 */
+        public long originalBytes() {
+            return places.stream()
+                    .flatMap(place -> photosByPlace.getOrDefault(place.getId(), List.of()).stream())
+                    .mapToLong(photo -> photo.bytes() == null ? 0 : photo.bytes())
+                    .sum();
+        }
     }
 
-    /** 按快照写 zip。此时响应头通常已经发出，所以单张照片的失败只能跳过、不能改状态码。 */
+    /** 按快照写 zip；包名用默认值，供 {@link #writeArchive(OutputStream)} 与测试使用。 */
     public Stats write(Plan plan, OutputStream out) throws IOException {
+        return write(plan, ExportLayout.DEFAULT_ROOT, out);
+    }
+
+    /**
+     * 按快照写 zip。此时响应头通常已经发出，所以单张照片的失败只能跳过、不能改状态码。
+     *
+     * <p><b>写包顺序</b>：照片逐张流式写（堆里只有一个复制缓冲），随后画廊、说明书，
+     * 清单最后。清单必须最后写，它的 {@code photos[].file} 才能与包里真实存在的条目
+     * 逐一对应——先写清单等于"先许愿、再可能落空"。</p>
+     *
+     * <p><b>同一地点的照片按 media 的 id 升序</b>（{@link #loadPhotoIndex()} 保证），
+     * 文件名里的三位序号、清单顺序、CSV 行号三者同源，不会各排各的。</p>
+     *
+     * @param root 解压后建议的文件夹名（即 zip 文件名去后缀），写进清单与说明书
+     */
+    public Stats write(Plan plan, String root, OutputStream out) throws IOException {
         List<Place> places = plan.places();
         Map<Long, List<MediaExportPhoto>> photosByPlace = plan.photosByPlace();
+        Map<Long, Integer> daySequences = ExportLayout.daySequences(places);
 
         ZipOutputStream zip = new ZipOutputStream(out);
         // 照片本身已经压过（jpg/png/webp），默认级别只是白烧 CPU；BEST_SPEED 对体积几乎没影响
@@ -159,47 +205,69 @@ public class ExportService {
 
         List<ManifestPlace> manifestPlaces = new ArrayList<>(places.size());
         int writtenPhotos = 0;
+        int writtenThumbs = 0;
         int missingPhotos = 0;
+        // 表头占第 1 行，所以第一张照片是第 2 行；画廊右侧显示的"第 N 行"就是它
+        int csvRow = 1;
 
         for (Place place : places) {
-            List<ManifestPhoto> entries = new ArrayList<>();
+            String folder = ExportLayout.placeFolder(place, daySequences.getOrDefault(place.getId(), 1));
             List<MediaExportPhoto> photos = photosByPlace.getOrDefault(place.getId(), List.of());
+            List<ManifestPhoto> entries = new ArrayList<>(photos.size());
             for (int i = 0; i < photos.size(); i++) {
                 MediaExportPhoto photo = photos.get(i);
-                String entryName = originalEntryName(place, photo, i + 1);
+                String entryName = folder + "/" + ExportLayout.photoFile(photo, place.getVisitedOn(), i + 1);
+                boolean complete = true;
                 try {
                     writePhoto(zip, entryName, photo.objectKey());
-                    entries.add(new ManifestPhoto(entryName, photo.width(), photo.height(),
-                            photo.bytes(), photo.takenAt(), true));
                     writtenPhotos++;
                 } catch (PartialEntryException ex) {
                     // 已经开始写条目后连接断了：文件会以截断状态留在包里（zip 结构仍然完整）。
                     // 这种情况不能装作"这一张不存在"，所以照样写进清单，但标 complete=false。
+                    complete = false;
                     missingPhotos++;
-                    entries.add(new ManifestPhoto(entryName, photo.width(), photo.height(),
-                            photo.bytes(), photo.takenAt(), false));
                     log.warn("导出写到一半中断 placeId={} photoId={} key={}: {}",
                             place.getId(), photo.id(), photo.objectKey(), ex.getCause().toString());
                 } catch (Exception ex) {
-                    // 还没开始写条目就失败了（404、media 报错）：这一张直接不进包
+                    // 还没开始写条目就失败了（404、media 报错）：这一张直接不进包，也不进清单
                     missingPhotos++;
                     log.warn("导出跳过一张照片 placeId={} photoId={} key={}: {}",
                             place.getId(), photo.id(), photo.objectKey(), ex.toString());
+                    continue;
                 }
+                // 缩略图只在原图真正进包之后写：原图都截断了，配一张好的缩略图只会误导人
+                String thumbEntry = null;
+                if (complete) {
+                    String thumbFile = ExportLayout.thumbFile(photo, place.getVisitedOn(), i + 1);
+                    String candidate = thumbFile == null ? null
+                            : ExportLayout.thumbsFolderOf(folder) + "/" + thumbFile;
+                    if (candidate != null && writeOptionalPhoto(zip, candidate, photo.thumbKey())) {
+                        thumbEntry = candidate;
+                        writtenThumbs++;
+                    }
+                }
+                entries.add(new ManifestPhoto(entryName, thumbEntry, photo.width(), photo.height(),
+                        photo.bytes(), photo.takenAt(), photo.takenAtSource(), complete, ++csvRow));
             }
-            manifestPlaces.add(ManifestPlace.from(place, entries));
+            manifestPlaces.add(ManifestPlace.from(place, folder, entries));
         }
 
-        writeManifest(zip, new Manifest(MANIFEST_VERSION,
-                OffsetDateTime.now().withNano(0),
-                new ManifestCounts(manifestPlaces.size(), writtenPhotos, missingPhotos),
-                manifestPlaces));
+        Manifest manifest = new Manifest(ExportLayout.SCHEMA_VERSION, root, OffsetDateTime.now().withNano(0),
+                new ManifestCounts(manifestPlaces.size(), writtenPhotos, missingPhotos, plan.unassignedPhotos()),
+                manifestPlaces);
+
+        // 画廊的数据与清单同源：直接嵌进 index.html，而不是让它去 fetch ——
+        // file:// 下 fetch 会被 CORS 拦掉，双击打开的档案必须是零请求的。
+        writeText(zip, ExportLayout.GALLERY_ENTRY, ExportDocs.gallery(manifestJson(manifest)));
+        writeText(zip, ExportLayout.README_ENTRY, ExportDocs.readme(manifest, plan.originalBytes()));
+        writeManifest(zip, ExportLayout.MANIFEST_ENTRY, manifest);
 
         // finish 写中央目录；out 本身不能关，关了就轮不到容器收尾
         zip.finish();
         zip.flush();
 
-        log.info("导出完成 places={} photos={} missing={}", manifestPlaces.size(), writtenPhotos, missingPhotos);
+        log.info("导出完成 places={} photos={} thumbs={} missing={} unassigned={}",
+                manifestPlaces.size(), writtenPhotos, writtenThumbs, missingPhotos, plan.unassignedPhotos());
         return new Stats(manifestPlaces.size(), writtenPhotos, missingPhotos);
     }
 
@@ -347,7 +415,7 @@ public class ExportService {
      * 照片按地点分组。media 已经保证 {@code place_id ASC, id ASC}，这里再显式排一次：
      * 分组后的顺序决定 {@code _01/_02} 后缀，不能依赖"上游哪天改了排序"。
      */
-    private Map<Long, List<MediaExportPhoto>> loadPhotoIndex() {
+    private PhotoIndex loadPhotoIndex() {
         List<MediaExportPhoto> all;
         try {
             all = mediaPhotoClient.allForExport();
@@ -359,11 +427,18 @@ public class ExportService {
         if (all == null) {
             throw new BizException(ErrorCode.INTERNAL_ERROR, "照片服务返回空清单，导出已中止");
         }
-        return all.stream()
+        Map<Long, List<MediaExportPhoto>> byPlace = all.stream()
                 .filter(p -> p.placeId() != null)
                 .sorted(Comparator.comparing(MediaExportPhoto::placeId)
                         .thenComparing(MediaExportPhoto::id, Comparator.nullsLast(Comparator.naturalOrder())))
                 .collect(Collectors.groupingBy(MediaExportPhoto::placeId, LinkedHashMap::new, Collectors.toList()));
+        // 还没挂到地点的照片（导入中途、确认之前）不进包，但要数出来告诉用户跳过了几张
+        int unassigned = (int) all.stream().filter(p -> p.placeId() == null).count();
+        return new PhotoIndex(byPlace, unassigned);
+    }
+
+    /** 照片索引：按地点分好组的清单 + 没挂地点的张数。 */
+    private record PhotoIndex(Map<Long, List<MediaExportPhoto>> byPlace, int unassigned) {
     }
 
     /* ---------- 写 zip ---------- */
@@ -393,6 +468,29 @@ public class ExportService {
         }
     }
 
+    /**
+     * 写一张派生图（缩略图）。失败只记日志并返回 {@code false}。
+     *
+     * <p>缩略图是"锦上添花"：缺一张不该让整包失败，也不该把一张原图已经进包的照片
+     * 从清单里抹掉——那会让用户以为照片丢了。调用方拿返回值决定清单里 {@code thumb} 写不写。</p>
+     */
+    private boolean writeOptionalPhoto(ZipOutputStream zip, String entryName, String key) {
+        if (key == null || key.isBlank()) {
+            return false;
+        }
+        try {
+            writePhoto(zip, entryName, key);
+            return true;
+        } catch (PartialEntryException ex) {
+            // 条目已开、内容截断：这个缩略图坏了，但 zip 结构没坏，画廊 onerror 会跳过它
+            log.warn("缩略图传输中断 key={}: {}", key, ex.getCause().toString());
+            return false;
+        } catch (Exception ex) {
+            log.warn("缩略图跳过 key={}: {}", key, ex.toString());
+            return false;
+        }
+    }
+
     /** 条目已写入但内容不完整：这是"文件在、不能用"，与"文件不在"必须分开记。 */
     static final class PartialEntryException extends IOException {
         PartialEntryException(Throwable cause) {
@@ -401,44 +499,26 @@ public class ExportService {
     }
 
     /**
-     * 清单直接写进 zip 条目，不先拼成 String：条目里是几百条元数据，量不大，但没有理由
-     * 多留一份。{@code AUTO_CLOSE_TARGET} 必须关掉，否则 Jackson 写完会把整个 zip 关掉，
-     * 后面无处写中央目录。
+     * 清单与小文本条目都走这里：先拼成字符串，再一次性写进 zip。
+     *
+     * <p>{@code place.json} 与 {@code index.html} 内嵌的数据必须是**同一份字节**——
+     * 分别序列化两次，就等于给"清单说 A、画廊显示 B"留了一个口子。文件是几百 KB 量级，
+     * 多留一份字符串远比两套序列化便宜。</p>
      */
-    private void writeManifest(ZipOutputStream zip, Manifest manifest) throws IOException {
-        zip.putNextEntry(new ZipEntry(MANIFEST_ENTRY));
-        JsonGenerator generator = objectMapper.getFactory().createGenerator(zip);
-        generator.disable(JsonGenerator.Feature.AUTO_CLOSE_TARGET);
-        objectMapper.writerWithDefaultPrettyPrinter().writeValue(generator, manifest);
-        generator.flush();
+    private void writeManifest(ZipOutputStream zip, String entryName, Manifest manifest) throws IOException {
+        writeText(zip, entryName, manifestJson(manifest));
+    }
+
+    /** 清单的字符串形态：既写进 {@code data/place.json}，也内嵌进 {@code index.html}。 */
+    private String manifestJson(Manifest manifest) throws IOException {
+        return objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(manifest);
+    }
+
+    /** 一个小文本条目（画廊、说明书）：UTF-8 写入。 */
+    private void writeText(ZipOutputStream zip, String entryName, String text) throws IOException {
+        zip.putNextEntry(new ZipEntry(entryName));
+        zip.write(text.getBytes(StandardCharsets.UTF_8));
         zip.closeEntry();
-    }
-
-    /**
-     * 包内路径：{@code originals/p<地点id>/<到访日期>_<序号><扩展名>}，全 ASCII。
-     *
-     * <p>用地点 id 而不是地点名做目录，是为了让条目名在 GBK/UTF-8 两套解压器下都不可能乱码；
-     * 人要靠名字找照片时查 {@code place.json} 里每条记录的 {@code photos[].file}。</p>
-     *
-     * <p>序号从 01 起、按 media 的 id 升序，所以同一地点多次导出时同一张照片的文件名稳定。</p>
-     */
-    String originalEntryName(Place place, MediaExportPhoto photo, int index) {
-        String date = place.getVisitedOn() == null ? "unknown-date" : place.getVisitedOn().toString();
-        return ORIGINALS_PREFIX + "p" + place.getId() + "/" + date + "_" + String.format("%02d", index)
-                + extensionOf(photo.objectKey());
-    }
-
-    /** 只保留最后一个点后面的小写扩展名，且必须像扩展名；其余情况返回空串（不带扩展名也能打开）。 */
-    private String extensionOf(String objectKey) {
-        if (objectKey == null) {
-            return "";
-        }
-        int dot = objectKey.lastIndexOf('.');
-        if (dot < 0 || dot == objectKey.length() - 1) {
-            return "";
-        }
-        String ext = objectKey.substring(dot).toLowerCase();
-        return SAFE_EXT.matcher(ext).matches() ? ext : "";
     }
 
     /* ---------- 清单结构（record 直接就是 JSON 形状） ---------- */
@@ -446,25 +526,34 @@ public class ExportService {
     public record Stats(int places, int photos, int missingPhotos) {
     }
 
-    public record Manifest(int version, OffsetDateTime exportedAt, ManifestCounts counts,
+    /**
+     * 清单根对象。
+     *
+     * @param root 解压后建议的文件夹名（zip 文件名去后缀）。条目本身不带这个前缀，
+     *             否则解压工具会给出 {@code lifemap-export-x/lifemap-export-x/...} 的双层目录
+     */
+    public record Manifest(int version, String root, OffsetDateTime exportedAt, ManifestCounts counts,
                            List<ManifestPlace> places) {
     }
 
-    /** {@code missingPhotos} 单列一格：它让"库里 5 张、包里 4 张"这件事一眼可见，而不是要人去数。 */
-    public record ManifestCounts(int places, int photos, int missingPhotos) {
+    /**
+     * {@code missingPhotos} 单列一格：它让"库里 5 张、包里 4 张"这件事一眼可见，而不是要人去数。
+     * {@code unassigned} 是还没挂到地点的照片（导入确认之前），它们不进包也不该被当成丢件。
+     */
+    public record ManifestCounts(int places, int photos, int missingPhotos, int unassigned) {
     }
 
     public record ManifestPlace(Long id, String name, BigDecimal lng, BigDecimal lat,
                                 BigDecimal lngWgs, BigDecimal latWgs, String adcode,
                                 String province, String city, LocalDate visitedOn, Integer rating,
                                 String note, OffsetDateTime createdAt, OffsetDateTime updatedAt,
-                                List<ManifestPhoto> photos) {
+                                String folder, List<ManifestPhoto> photos) {
 
-        static ManifestPlace from(Place place, List<ManifestPhoto> photos) {
+        static ManifestPlace from(Place place, String folder, List<ManifestPhoto> photos) {
             return new ManifestPlace(place.getId(), place.getName(), place.getLng(), place.getLat(),
                     place.getLngWgs(), place.getLatWgs(), place.getAdcode(), place.getProvince(),
                     place.getCity(), place.getVisitedOn(), place.getRating(), place.getNote(),
-                    place.getCreatedAt(), place.getUpdatedAt(), photos);
+                    place.getCreatedAt(), place.getUpdatedAt(), folder, photos);
         }
     }
 
@@ -473,8 +562,14 @@ public class ExportService {
      *
      * <p>{@code complete=false} 只在"传到一半断了"时出现：文件在包里，但内容是截断的。
      * 标出来比悄悄跳过更诚实——恢复数据的人需要知道这一张要重找原图。</p>
+     *
+     * <p>{@code csvRow} 是这张照片在 {@code data/photos.csv} 里的行号（表头算第 1 行）。
+     * 存进清单是为了让画廊能说"看第 87 行"——两处各算一次，迟早错位。</p>
+     *
+     * <p>{@code thumb} 为 null 表示这张没有缩略图（老照片回填之前、或者缩略图取不到）。
+     * 画廊会回落到原图，慢一点，但不会打不开。</p>
      */
-    public record ManifestPhoto(String file, Integer width, Integer height, Long bytes,
-                                OffsetDateTime takenAt, boolean complete) {
+    public record ManifestPhoto(String file, String thumb, Integer width, Integer height, Long bytes,
+                                OffsetDateTime takenAt, String takenAtSource, boolean complete, int csvRow) {
     }
 }

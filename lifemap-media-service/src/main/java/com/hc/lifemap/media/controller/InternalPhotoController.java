@@ -102,13 +102,19 @@ public class InternalPhotoController {
     /**
      * 导出清单的一行。{@code objectKey} 是原图在桶里的 key，{@code bytes} 是原图字节数，
      * 两个字段都只在内网流动（网关没有 {@code /internal/**} 路由）。
+     *
+     * <p>{@code thumbKey} 让导出包能顺带捎上 480px 缩略图：离线画廊如果直接加载原图，
+     * 五百张就要在本地解码五百次，滚动会卡成幻灯片。{@code takenAtSource} 则让画廊能标出
+     * "这个时间是推定的"——没有它，按上传时刻猜出来的时间与 EXIF 真时间长得一模一样。</p>
      */
-    public record ExportPhoto(Long id, Long placeId, String objectKey, Integer width, Integer height,
-                              Long bytes, OffsetDateTime takenAt) {
+    public record ExportPhoto(Long id, Long placeId, String objectKey, String thumbKey,
+                              Integer width, Integer height, Long bytes, OffsetDateTime takenAt,
+                              String takenAtSource) {
 
         static ExportPhoto from(Photo photo) {
             return new ExportPhoto(photo.getId(), photo.getPlaceId(), photo.getObjectKey(),
-                    photo.getWidth(), photo.getHeight(), photo.getBytes(), photo.getTakenAt());
+                    photo.getThumbKey(), photo.getWidth(), photo.getHeight(), photo.getBytes(),
+                    photo.getTakenAt(), photo.getTakenAtSource());
         }
     }
 

@@ -19,7 +19,9 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 
 /**
- * 全量导出（P6-T02）：{@code GET /api/export} → 一个 zip（{@code place.json} + {@code originals/...}）。
+ * 全量导出（P6-T02 / B1）：{@code GET /api/export} → 一个 zip（{@code index.html} +
+ * {@code data/place.json} + {@code photos/} + {@code thumbs/} + {@code README.md}）。
+ * 包内布局见 {@code ExportLayout}。
  *
  * <p>三条约定：</p>
  * <ol>
@@ -72,7 +74,8 @@ public class ExportController {
         ExportService.Plan plan = exportService.prepare(
                 new ExportService.Filters(year, month, province, city, keyword, rating, has));
 
-        String fileName = "lifemap-export-" + FILE_STAMP.format(LocalDateTime.now()) + ".zip";
+        String root = "lifemap-export-" + FILE_STAMP.format(LocalDateTime.now());
+        String fileName = root + ".zip";
         String traceId = MDC.get(HeaderConstants.MDC_TRACE_ID);
 
         StreamingResponseBody body = out -> {
@@ -80,7 +83,7 @@ public class ExportController {
                 MDC.put(HeaderConstants.MDC_TRACE_ID, traceId);
             }
             try {
-                exportService.write(plan, out);
+                exportService.write(plan, root, out);
             } catch (IOException ex) {
                 // 已经开始写了，只能用日志留下证据（响应头早就发出去了，改不了状态码）
                 log.error("导出中断（客户端可能已断开）: {}", ex.toString());

@@ -1,0 +1,372 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>小生活地图 · 导出归档</title>
+<style>
+  :root{
+    --paper:#F1EEE7; --card:#FCFBF7; --ink:#2C2A25; --ink2:#6B665C; --ink3:#9A9389;
+    --line:#DDD7CA; --accent:#A84A32; --accent-soft:#F5E4DE; --mono:ui-monospace,"Cascadia Mono",Consolas,"Microsoft YaHei",monospace;
+    --serif:"Songti SC","Noto Serif SC",Georgia,serif;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;padding:0}
+  body{background:var(--paper);color:var(--ink);font:14px/1.65 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+  a{color:inherit}
+  button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+  .wrap{max-width:1080px;margin:0 auto;padding:0 24px}
+  header.top{position:sticky;top:0;z-index:20;background:rgba(241,238,231,.94);backdrop-filter:blur(6px);border-bottom:1px solid var(--line)}
+  .top .wrap{display:flex;align-items:flex-end;justify-content:space-between;gap:24px;padding-top:14px;padding-bottom:12px;flex-wrap:wrap}
+  .brand{font-family:var(--serif);font-size:19px;letter-spacing:.04em;line-height:1.3}
+  .brand small{display:block;font-family:var(--mono);font-size:10.5px;letter-spacing:.18em;color:var(--ink3);margin-top:3px}
+  .counts{font-family:var(--mono);font-size:11.5px;color:var(--ink2);text-align:right;line-height:1.9}
+  .toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:14px 0 4px}
+  .search{display:flex;align-items:center;gap:7px;border:1px solid var(--line);background:var(--card);border-radius:999px;padding:5px 12px;min-width:200px}
+  .search input{border:0;outline:0;background:none;font:inherit;font-size:12.5px;color:var(--ink);width:100%}
+  .chip{border:1px solid var(--line);border-radius:999px;padding:3px 11px;font-size:12px;color:var(--ink2);background:var(--card)}
+  .chip.on{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+  main{padding:18px 0 80px}
+  .yearlabel{font-family:var(--mono);font-size:11px;letter-spacing:.14em;color:var(--ink3);margin:26px 0 10px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(212px,1fr));gap:14px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden;text-align:left;display:block;transition:border-color .15s,transform .15s}
+  .card:hover{border-color:#B9AE99;transform:translateY(-1px)}
+  .cover{position:relative;aspect-ratio:4/3;background:#E4DED1;overflow:hidden;display:flex;align-items:center;justify-content:center}
+  .cover .initial{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-family:var(--serif);font-size:30px;color:#B4A88F;user-select:none;z-index:0}
+  .cover img{position:relative;z-index:1;width:100%;height:100%;object-fit:cover;display:block}
+  .cover .badge{position:absolute;right:7px;bottom:7px;z-index:2;background:rgba(28,25,20,.62);color:#F4EFE4;font-family:var(--mono);font-size:10.5px;padding:1px 7px;border-radius:999px}
+  .card .meta{padding:9px 11px 11px}
+  .card .name{font-size:13.5px;line-height:1.45;display:flex;align-items:baseline;gap:6px}
+  .card .name b{font-weight:500}
+  .card .sub{font-family:var(--mono);font-size:10.5px;color:var(--ink3);margin-top:3px;display:flex;justify-content:space-between;gap:8px}
+  .dots{display:inline-flex;gap:2.5px;vertical-align:middle}
+  .dots i{width:4px;height:4px;border-radius:50%;background:#D8D1C2;display:block}
+  .dots i.on{background:var(--accent)}
+  .empty{padding:60px 0;text-align:center;color:var(--ink3);font-size:13px}
+
+  /* 地点详情 */
+  .placehead{padding:22px 0 4px;border-bottom:1px solid var(--line)}
+  .back{font-family:var(--mono);font-size:11px;color:var(--ink2);letter-spacing:.06em}
+  .back:hover{color:var(--accent)}
+  h1.ptitle{font-family:var(--serif);font-weight:400;font-size:26px;line-height:1.35;margin:10px 0 4px}
+  .pmeta{font-family:var(--mono);font-size:11.5px;color:var(--ink2);display:flex;gap:14px;flex-wrap:wrap;padding-bottom:12px}
+  .pnote{max-width:640px;color:var(--ink2);font-size:13.5px;line-height:1.8;margin:12px 0 0;padding-left:12px;border-left:2px solid var(--line)}
+  .pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:8px;margin-top:18px}
+  .ph{position:relative;aspect-ratio:1;background:#E4DED1;border-radius:6px;overflow:hidden;padding:0;display:block}
+  .ph img{width:100%;height:100%;object-fit:cover;display:block}
+  .ph .idx{position:absolute;left:6px;top:6px;font-family:var(--mono);font-size:10px;color:#F4EFE4;background:rgba(28,25,20,.55);padding:0 5px;border-radius:3px;opacity:0;transition:opacity .15s}
+  .ph:hover .idx{opacity:1}
+  .ph.broken::after{content:"文件缺失";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:11px;color:#9A9389}
+
+  /* 灯箱 */
+  .viewer{position:fixed;inset:0;z-index:60;background:rgba(24,21,17,.94);display:grid;grid-template-columns:minmax(0,1fr) 306px;color:#EDE7DA}
+  .viewer[hidden]{display:none}
+  .stage{display:flex;align-items:center;justify-content:center;padding:26px 16px;min-width:0}
+  .stage img{max-width:100%;max-height:calc(100vh - 52px);object-fit:contain;display:block}
+  .panel{border-left:1px solid rgba(237,231,218,.16);padding:20px 18px;overflow:auto;font-size:12.5px;background:rgba(0,0,0,.16)}
+  .panel h2{font-family:var(--serif);font-weight:400;font-size:17px;margin:0 0 2px}
+  .panel .dim{color:rgba(237,231,218,.56);font-size:11.5px;line-height:1.7}
+  .row{margin-top:14px}
+  .row .k{font-family:var(--mono);font-size:10px;letter-spacing:.14em;color:rgba(237,231,218,.45);margin-bottom:3px}
+  .row .v{font-family:var(--mono);font-size:11px;word-break:break-all;line-height:1.6}
+  .copy{margin-top:5px;border:1px solid rgba(237,231,218,.3);border-radius:999px;padding:0 8px;font-size:10.5px;color:rgba(237,231,218,.78)}
+  .copy:hover{border-color:rgba(237,231,218,.6)}
+  .close{position:absolute;right:14px;top:10px;font-size:22px;color:rgba(237,231,218,.7);z-index:2}
+  .nav{position:absolute;top:50%;transform:translateY(-50%);font-size:24px;color:rgba(237,231,218,.85);padding:6px 13px;background:rgba(24,21,17,.42);border-radius:999px;line-height:1.2}
+  .nav:hover{color:#fff;background:rgba(24,21,17,.72)}
+  .nav.prev{left:12px}.nav.next{left:calc(100% - 344px)}
+  .hint{position:absolute;left:16px;bottom:10px;font-family:var(--mono);font-size:10.5px;color:rgba(237,231,218,.4)}
+  @media (max-width:760px){
+    .viewer{grid-template-columns:1fr;grid-template-rows:minmax(0,1fr) auto}
+    .panel{border-left:0;border-top:1px solid rgba(237,231,218,.16);max-height:44vh}
+    .nav.next{left:auto;right:4px}
+    .pmeta{gap:8px}
+  }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <div class="brand">小生活地图<small>EXPORT ARCHIVE</small></div>
+    <div class="counts" id="counts"></div>
+  </div>
+</header>
+<main class="wrap" id="app"></main>
+<div class="viewer" id="viewer" hidden>
+  <button class="close" id="vclose" title="关闭（Esc）">×</button>
+  <button class="nav prev" id="vprev" title="上一张（←）">‹</button>
+  <button class="nav next" id="vnext" title="下一张（→）">›</button>
+  <div class="stage"><img id="vimg" alt=""></div>
+  <div class="panel" id="vpanel"></div>
+  <div class="hint">← → 翻页 · Esc 关闭</div>
+</div>
+
+<script id="lifemap-data" type="application/json">__LIFEMAP_DATA__</script>
+<script>
+(function () {
+  var DATA = JSON.parse(document.getElementById('lifemap-data').textContent);
+  var PLACES = (DATA.places || []).slice();
+  var UNKNOWN = '未标注日期';
+  var app = document.getElementById('app');
+  var state = { query: '', year: 'all', placeId: null, photoIndex: 0 };
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function num(n) { return n == null ? '—' : Number(n).toLocaleString('zh-CN'); }
+  function size(bytes) {
+    if (!bytes) return '—';
+    var u = ['B', 'KB', 'MB', 'GB'], i = 0, v = bytes;
+    while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+    return (v >= 10 || i === 0 ? Math.round(v) : v.toFixed(1)) + ' ' + u[i];
+  }
+  function dots(rating) {
+    var html = '<span class="dots">';
+    for (var i = 1; i <= 5; i++) html += '<i class="' + (rating && i <= rating ? 'on' : '') + '"></i>';
+    return html + '</span>';
+  }
+  function thumbOf(p, ph) { return ph.thumb || ph.file; }
+
+  function years() {
+    var set = {};
+    PLACES.forEach(function (p) { set[p.visitedOn ? String(p.visitedOn).slice(0, 4) : UNKNOWN] = 1; });
+    var list = Object.keys(set).filter(function (y) { return y !== UNKNOWN; }).sort().reverse();
+    if (set[UNKNOWN]) list.push(UNKNOWN);
+    return list;
+  }
+  function yearOf(p) { return p.visitedOn ? String(p.visitedOn).slice(0, 4) : UNKNOWN; }
+  function visible() {
+    var q = state.query.trim().toLowerCase();
+    return PLACES.filter(function (p) {
+      if (state.year !== 'all' && yearOf(p) !== state.year) return false;
+      if (!q) return true;
+      return [p.name, p.city, p.province, p.note].some(function (v) {
+        return v && String(v).toLowerCase().indexOf(q) >= 0;
+      });
+    });
+  }
+
+  function renderCounts() {
+    var c = DATA.counts || {};
+    document.getElementById('counts').innerHTML =
+      num(c.places) + ' 处 · ' + num(c.photos) + ' 张照片<br>' +
+      '导出于 ' + esc((DATA.exportedAt || '').replace('T', ' ').slice(0, 16));
+  }
+
+  function renderList() {
+    var list = visible();
+    var html = '<div class="toolbar">' +
+      '<label class="search"><span style="color:var(--ink3)">⌕</span>' +
+      '<input id="q" placeholder="搜地点、城市或笔记" value="' + esc(state.query) + '"></label>' +
+      '<button class="chip ' + (state.year === 'all' ? 'on' : '') + '" data-year="all">全部年份</button>';
+    years().forEach(function (y) {
+      html += '<button class="chip ' + (state.year === y ? 'on' : '') + '" data-year="' + esc(y) + '">' + esc(y) + '</button>';
+    });
+    html += '</div>';
+
+    if (!list.length) {
+      app.innerHTML = html + '<div class="empty">没有匹配的记录。换个关键词，或点「全部年份」。</div>';
+      bindToolbar();
+      return;
+    }
+
+    var groups = [], current = null;
+    list.forEach(function (p) {
+      var y = yearOf(p);
+      if (!current || current.year !== y) { current = { year: y, items: [] }; groups.push(current); }
+      current.items.push(p);
+    });
+    groups.forEach(function (g) {
+      html += '<div class="yearlabel">' + esc(g.year) + ' · ' + g.items.length + ' 处</div><div class="grid">';
+      g.items.forEach(function (p) {
+        var cover = p.photos && p.photos.length ? p.photos[0] : null;
+        html += '<button class="card" data-open="' + p.id + '">' +
+          '<span class="cover">' +
+            (cover ? '<img loading="lazy" src="' + esc(thumbOf(p, cover)) + '" alt="" onerror="this.style.display=\'none\'">' : '') +
+            '<span class="initial">' + esc((p.name || '·').slice(0, 1)) + '</span>' +
+            (p.photos && p.photos.length ? '<span class="badge">' + p.photos.length + ' 张</span>' : '') +
+          '</span>' +
+          '<span class="meta"><span class="name"><b>' + esc(p.name || '未命名地点') + '</b>' + dots(p.rating) + '</span>' +
+          '<span class="sub"><span>' + esc((p.visitedOn || '日期未知') + (p.city ? ' · ' + p.city : '')) +
+          '</span></span></span>' +
+          '</button>';
+      });
+      html += '</div>';
+    });
+    app.innerHTML = html;
+    bindToolbar();
+  }
+
+  function bindToolbar() {
+    var input = document.getElementById('q');
+    if (input) {
+      input.addEventListener('input', function (e) {
+        state.query = e.target.value;
+        renderList();
+        var again = document.getElementById('q');
+        if (again) { again.focus(); again.setSelectionRange(again.value.length, again.value.length); }
+      });
+    }
+    Array.prototype.forEach.call(document.querySelectorAll('[data-year]'), function (b) {
+      b.addEventListener('click', function () { state.year = b.getAttribute('data-year'); renderList(); });
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-open]'), function (b) {
+      b.addEventListener('click', function () { goto('#/place/' + b.getAttribute('data-open')); });
+    });
+  }
+
+  function placeById(id) {
+    for (var i = 0; i < PLACES.length; i++) if (PLACES[i].id === id) return PLACES[i];
+    return null;
+  }
+
+  function renderPlace(id, scroll) {
+    var p = placeById(id);
+    if (!p) { renderList(); return; }
+    state.placeId = id;
+    var total = p.photos ? p.photos.length : 0;
+    var html = '<div class="placehead">' +
+      '<button class="back" data-back>← 回到全部记录</button>' +
+      '<h1 class="ptitle">' + esc(p.name || '未命名地点') + '</h1>' +
+      '<div class="pmeta">' +
+        '<span>' + esc(p.visitedOn || '日期未知') + '</span>' +
+        (p.city ? '<span>' + esc(p.province || '') + ' · ' + esc(p.city) + '</span>' : '') +
+        '<span>' + total + ' 张照片</span>' +
+        (p.rating ? '<span>' + dots(p.rating) + '</span>' : '') +
+        (p.folder ? '<span>' + esc(p.folder) + '</span>' : '') +
+      '</div>' +
+      (p.note ? '<p class="pnote">' + esc(p.note) + '</p>' : '') +
+      '</div>';
+
+    if (!total) {
+      html += '<div class="empty">这次到访没有照片，只有一条记录。</div>';
+    } else {
+      html += '<div class="pgrid">';
+      p.photos.forEach(function (ph, i) {
+        html += '<button class="ph" data-photo="' + i + '">' +
+          '<img loading="lazy" src="' + esc(thumbOf(p, ph)) + '" alt="" onerror="this.parentNode.classList.add(\'broken\');this.remove()">' +
+          '<span class="idx">' + (i + 1) + '</span></button>';
+      });
+      html += '</div>';
+    }
+    app.innerHTML = html;
+    var back = app.querySelector('[data-back]');
+    if (back) back.addEventListener('click', function () { goto(''); });
+    Array.prototype.forEach.call(app.querySelectorAll('[data-photo]'), function (b) {
+      b.addEventListener('click', function () { goto('#/photo/' + id + '/' + b.getAttribute('data-photo')); });
+    });
+    if (scroll) window.scrollTo(0, 0);
+  }
+
+  function renderViewer(i) {
+    var p = placeById(state.placeId);
+    if (!p || !p.photos || !p.photos[i]) return;
+    state.photoIndex = i;
+    var ph = p.photos[i];
+    var img = document.getElementById('vimg');
+    img.src = ph.file;
+    img.alt = p.name || '';
+    renderPanel(p, ph, i);
+    document.getElementById('viewer').hidden = false;
+  }
+
+  function renderPanel(p, ph, i) {
+    var jsonIndex = PLACES.indexOf(p);
+    var pointer = 'places[' + jsonIndex + '].photos[' + i + ']';
+    var rows =
+      row('文件夹', p.folder || '—') +
+      (ph.csvRow ? row('清单', 'data/photos.csv · 第 ' + ph.csvRow + ' 行') : '') +
+      row('JSON', pointer) +
+      (ph.takenAt ? row('拍摄时间', String(ph.takenAt).replace('T', ' ').slice(0, 19) +
+        (ph.takenAtSource && ph.takenAtSource !== 'exif' ? '（按 ' + label(ph.takenAtSource) + ' 推定）' : '')) : '') +
+      row('原始尺寸', (ph.width || '?') + ' × ' + (ph.height || '?') + ' · ' + size(ph.bytes)) +
+      (ph.complete === false ? '<div class="row"><div class="v" style="color:#E8A08C">这张在打包时传输中断，文件不完整。</div></div>' : '');
+
+    document.getElementById('vpanel').innerHTML =
+      '<h2>' + esc(p.name || '未命名地点') + '</h2>' +
+      '<div class="dim">' + esc(p.visitedOn || '日期未知') + (p.city ? ' · ' + esc(p.city) : '') +
+      ' · 第 ' + (i + 1) + ' / ' + p.photos.length + ' 张</div>' +
+      rows;
+  }
+
+  function label(src) {
+    return { filename: '文件名', filetime: '文件时间', upload: '上传时间' }[src] || src;
+  }
+
+  function row(k, v) {
+    return '<div class="row"><div class="k">' + esc(k) + '</div><div class="v" data-copy="' + esc(v) + '">' +
+      esc(v) + '</div><button class="copy" data-copybtn="' + esc(v) + '">复制</button></div>';
+  }
+
+  function copyText(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); } catch (e) { /* 老浏览器不支持时静默失败 */ }
+    document.body.removeChild(ta);
+  }
+
+  function closeViewer(back) {
+    document.getElementById('viewer').hidden = true;
+    var img = document.getElementById('vimg');
+    img.removeAttribute('src');
+    if (back && state.placeId != null) goto('#/place/' + state.placeId);
+  }
+
+  function step(delta) {
+    var p = placeById(state.placeId);
+    if (!p || !p.photos) return;
+    var next = (state.photoIndex + delta + p.photos.length) % p.photos.length;
+    goto('#/photo/' + p.id + '/' + next);
+  }
+
+  document.getElementById('vclose').addEventListener('click', function () { closeViewer(true); });
+  document.getElementById('vprev').addEventListener('click', function () { step(-1); });
+  document.getElementById('vnext').addEventListener('click', function () { step(1); });
+  document.getElementById('viewer').addEventListener('click', function (e) {
+    if (e.target.id === 'viewer' || e.target.classList.contains('stage')) closeViewer(true);
+    if (e.target.hasAttribute && e.target.hasAttribute('data-copybtn')) copyText(e.target.getAttribute('data-copybtn'));
+  });
+  document.addEventListener('keydown', function (e) {
+    var viewer = document.getElementById('viewer');
+    if (!viewer.hidden) {
+      if (e.key === 'Escape') closeViewer(true);
+      if (e.key === 'ArrowRight') step(1);
+      if (e.key === 'ArrowLeft') step(-1);
+      return;
+    }
+    if (e.key === 'Escape' && state.placeId != null) { goto(''); }
+  });
+
+  /**
+   * 路由是唯一的渲染入口：点击只改 hash，由这里统一渲染一次。
+   * 每个动作自己渲染一遍、再被 hashchange 触发第二遍，会出现"打开大图后页面滚回顶部"这种怪事。
+   */
+  function route() {
+    var h = location.hash || '';
+    var m = /^#\/photo\/(\d+)\/(\d+)$/.exec(h);
+    if (m) { renderPlace(Number(m[1]), false); renderViewer(Number(m[2])); return; }
+    m = /^#\/place\/(\d+)$/.exec(h);
+    if (m) { closeViewer(false); renderPlace(Number(m[1]), true); return; }
+    closeViewer(false);
+    state.placeId = null;
+    renderCounts();
+    renderList();
+  }
+
+  function goto(hash) {
+    if (location.hash === hash) route();
+    else location.hash = hash;
+  }
+
+  window.addEventListener('hashchange', route);
+  route();
+})();
+</script>
+</body>
+</html>

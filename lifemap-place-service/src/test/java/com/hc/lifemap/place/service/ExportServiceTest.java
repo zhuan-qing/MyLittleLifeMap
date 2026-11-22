@@ -14,7 +14,6 @@ import feign.Response;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.mockito.ArgumentMatchers;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -32,6 +31,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -39,19 +39,22 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 
 /**
- * P6-T02 的包结构测试：导出件里到底有什么、少一张照片时怎么记。
+ * 导出包的结构测试：解压后能不能自洽，而不是"zip 能不能生成"。
  *
- * <p>这一层验的是"解压后能不能自洽"，不是"zip 能不能生成"：</p>
+ * <p>这一层验四件事：</p>
  * <ol>
- *   <li>清单最后写，所以它的 {@code photos[].file} 必须与包里真实条目逐一对应；</li>
- *   <li>单张取不到 → 跳过、{@code missingPhotos} 计数 +1，其余照片照常打包；</li>
- *   <li>照片清单整体拿不到 → 整包失败（不能产出一个"地点都在、照片全无"的假备份）。</li>
+ *   <li>目录与文件名按 {@link ExportLayout} 的规则落位（同日多站、缺日期、非法字符都覆盖）；</li>
+ *   <li>清单最后写，所以 {@code photos[].file} 必须与包里真实条目逐一对应；</li>
+ *   <li>单张取不到 → 跳过并计数，其余照常；缩略图取不到 → 只影响那一张的 {@code thumb}；</li>
+ *   <li>画廊与说明书自解释：数据已内嵌、不联网，且不会被地点名里的 {@code </script>} 打断。</li>
  * </ol>
  */
 @ExtendWith(MockitoExtension.class)
 class ExportServiceTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper().registerModule(new JavaTimeModule());
+
+    private static final String MANIFEST = "data/place.json";
 
     @Mock
     private PlaceMapper placeMapper;
@@ -82,9 +85,15 @@ class ExportServiceTest {
         return p;
     }
 
+    /** 拍摄时间固定 12:57，所以文件名里的时分就是 {@code 1257}，断言不必自己算。 */
     private static MediaExportPhoto photo(long id, long placeId, String key) {
-        return new MediaExportPhoto(id, placeId, key, 1280, 800, 993_868L,
-                OffsetDateTime.parse("2026-11-16T12:57:00+08:00"));
+        return new MediaExportPhoto(id, placeId, key, null, 1280, 800, 993_868L,
+                OffsetDateTime.parse("2026-11-16T12:57:00+08:00"), "exif");
+    }
+
+    private static MediaExportPhoto withThumb(MediaExportPhoto photo, String thumbKey) {
+        return new MediaExportPhoto(photo.id(), photo.placeId(), photo.objectKey(), thumbKey,
+                photo.width(), photo.height(), photo.bytes(), photo.takenAt(), photo.takenAtSource());
     }
 
     /** 造一个 feign 的 200 响应，body 是活的输入流（与真实 media 返回同形）。 */
@@ -113,6 +122,10 @@ class ExportServiceTest {
             }
         }
         return entries;
+    }
+
+    private static String text(Map<String, byte[]> entries, String name) {
+        return new String(entries.get(name), StandardCharsets.UTF_8);
     }
 
     /** 吐出前几个字节就断：模拟"图传到一半连接没了"（feign 的 body 流是活的，能这么造）。 */
@@ -145,7 +158,7 @@ class ExportServiceTest {
     }
 
     @Test
-    @DisplayName("正常导出：原图按 地点id/日期_序号 落进 originals/，清单逐条对应")
+    @DisplayName("正常导出：原图按 年/月/日期_序号_地点 落位，清单逐条对应")
     void writesOriginalsAndManifest() throws IOException {
         when(placeMapper.selectList(any())).thenReturn(List.of(
                 place(1, "西湖", LocalDate.of(2026, 10, 3)),
@@ -169,16 +182,19 @@ class ExportServiceTest {
         assertEquals(0, stats.missingPhotos());
 
         Map<String, byte[]> entries = unzip(out.toByteArray());
-        assertTrue(entries.containsKey("place.json"), "清单必须在包里");
-        assertEquals(3, entries.get("originals/p1/2026-10-03_01.png").length);
-        assertEquals(2, entries.get("originals/p1/2026-10-03_02.jpg").length);
-        assertEquals(1, entries.get("originals/p2/2026-11-16_01.webp").length);
-        assertEquals("place.json", new ArrayList<>(entries.keySet()).get(entries.size() - 1),
+        assertTrue(entries.containsKey(MANIFEST), "清单必须在包里");
+        String west = "photos/2026/2026-10/2026-10-03_01_西湖/";
+        assertEquals(3, entries.get(west + "2026-10-03_1257-001.png").length);
+        assertEquals(2, entries.get(west + "2026-10-03_1257-002.jpg").length);
+        assertEquals(1, entries.get("photos/2026/2026-11/2026-11-16_01_灵隐寺/2026-11-16_1257-001.webp").length);
+        assertEquals(MANIFEST, new ArrayList<>(entries.keySet()).get(entries.size() - 1),
                 "清单最后写，所以它反映的是包里真实存在的文件");
+        assertTrue(entries.containsKey("index.html"), "离线画廊必须在包里");
+        assertTrue(entries.containsKey("README.md"), "说明书必须在包里");
     }
 
     @Test
-    @DisplayName("清单内容：中文原名、两套坐标、日期与照片文件路径都在，时间是 ISO 字符串")
+    @DisplayName("清单内容：中文原名、两套坐标、日期、包内路径与行号都在，时间是 ISO 字符串")
     void manifestIsReadable() throws IOException {
         when(placeMapper.selectList(any())).thenReturn(List.of(place(1, "西湖", LocalDate.of(2026, 10, 3))));
         when(mediaPhotoClient.allForExport())
@@ -188,11 +204,13 @@ class ExportServiceTest {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         newService().writeArchive(out);
 
-        JsonNode manifest = MAPPER.readTree(unzip(out.toByteArray()).get("place.json"));
-        assertEquals(1, manifest.get("version").asInt());
+        JsonNode manifest = MAPPER.readTree(unzip(out.toByteArray()).get(MANIFEST));
+        assertEquals(2, manifest.get("version").asInt());
+        assertEquals("lifemap-export", manifest.get("root").asText());
         assertEquals(1, manifest.get("counts").get("places").asInt());
         assertEquals(1, manifest.get("counts").get("photos").asInt());
         assertEquals(0, manifest.get("counts").get("missingPhotos").asInt());
+        assertEquals(0, manifest.get("counts").get("unassigned").asInt());
 
         JsonNode west = manifest.get("places").get(0);
         assertEquals("西湖", west.get("name").asText());
@@ -201,11 +219,15 @@ class ExportServiceTest {
         assertEquals(120.144148, west.get("lngWgs").asDouble(), 1e-9);
         assertEquals("2026-11-16T20:00:00+08:00", west.get("createdAt").asText(),
                 "时间戳必须是带偏移的字符串，不能是 epoch 数字");
+        assertEquals("photos/2026/2026-10/2026-10-03_01_西湖", west.get("folder").asText());
 
         JsonNode firstPhoto = west.get("photos").get(0);
-        assertEquals("originals/p1/2026-10-03_01.png", firstPhoto.get("file").asText());
+        assertEquals("photos/2026/2026-10/2026-10-03_01_西湖/2026-10-03_1257-001.png",
+                firstPhoto.get("file").asText());
         assertEquals(1280, firstPhoto.get("width").asInt());
         assertEquals(993_868L, firstPhoto.get("bytes").asLong());
+        assertEquals("exif", firstPhoto.get("takenAtSource").asText());
+        assertEquals(2, firstPhoto.get("csvRow").asInt(), "表头占第 1 行，第一张照片是第 2 行");
     }
 
     @Test
@@ -231,10 +253,11 @@ class ExportServiceTest {
         assertEquals(1, stats.missingPhotos());
 
         Map<String, byte[]> entries = unzip(out.toByteArray());
-        assertTrue(entries.containsKey("originals/p1/2026-10-03_01.png"));
-        assertTrue(!entries.containsKey("originals/p1/2026-10-03_02.png"), "取不到的那张不进包");
+        String folder = "photos/2026/2026-10/2026-10-03_01_西湖/";
+        assertTrue(entries.containsKey(folder + "2026-10-03_1257-001.png"));
+        assertFalse(entries.containsKey(folder + "2026-10-03_1257-002.png"), "取不到的那张不进包");
 
-        JsonNode manifest = MAPPER.readTree(entries.get("place.json"));
+        JsonNode manifest = MAPPER.readTree(entries.get(MANIFEST));
         assertEquals(1, manifest.get("counts").get("missingPhotos").asInt());
         assertEquals(1, manifest.get("places").get(0).get("photos").size(),
                 "清单里的照片列表必须与包里真实文件一致");
@@ -255,10 +278,11 @@ class ExportServiceTest {
         assertEquals(1, stats.missingPhotos());
 
         Map<String, byte[]> entries = unzip(out.toByteArray());
-        assertTrue(entries.containsKey("originals/p1/2026-10-03_01.png"), "条目已经开了，zip 里就会留下它");
-        JsonNode manifest = MAPPER.readTree(entries.get("place.json"));
+        assertTrue(entries.containsKey("photos/2026/2026-10/2026-10-03_01_西湖/2026-10-03_1257-001.png"),
+                "条目已经开了，zip 里就会留下它");
+        JsonNode manifest = MAPPER.readTree(entries.get(MANIFEST));
         JsonNode photoNode = manifest.get("places").get(0).get("photos").get(0);
-        assertTrue(!photoNode.get("complete").asBoolean(), "截断的那张必须标成不完整");
+        assertFalse(photoNode.get("complete").asBoolean(), "截断的那张必须标成不完整");
     }
 
     @Test
@@ -285,39 +309,142 @@ class ExportServiceTest {
 
         assertEquals(1, stats.places());
         assertEquals(0, stats.photos());
-        JsonNode manifest = MAPPER.readTree(unzip(out.toByteArray()).get("place.json"));
+        JsonNode manifest = MAPPER.readTree(unzip(out.toByteArray()).get(MANIFEST));
         assertTrue(manifest.get("places").get(0).get("photos").isArray());
         assertEquals(0, manifest.get("places").get(0).get("photos").size());
+        assertEquals("photos/未标注日期/未标注日期_没有照片的地方",
+                manifest.get("places").get(0).get("folder").asText(),
+                "缺日期不能因为这个 null 把记录挤出清单，也不能编一个假日期");
     }
 
     @Test
-    @DisplayName("文件名全 ASCII：地点名不进路径，扩展名按原图 key 走")
-    void entryNameIsAsciiAndKeepsExtension() {
-        ExportService service = newService();
+    @DisplayName("命名规则：日期打头、三位序号、扩展名照原 key；无扩展名就留空")
+    void photoFileKeepsChronologicalOrder() {
         Place p = place(12, "西湖", LocalDate.of(2026, 10, 3));
-
-        assertEquals("originals/p12/2026-10-03_01.png",
-                service.originalEntryName(p, photo(1, 12, "originals/2026/11/uuid.png"), 1));
-        assertEquals("originals/p12/2026-10-03_07.jpg",
-                service.originalEntryName(p, photo(7, 12, "originals/2026/11/uuid.jpg"), 7));
+        assertEquals("photos/2026/2026-10/2026-10-03_01_西湖", ExportLayout.placeFolder(p, 1));
+        assertEquals("thumbs/2026/2026-10/2026-10-03_01_西湖",
+                ExportLayout.thumbsFolderOf(ExportLayout.placeFolder(p, 1)));
+        assertEquals("2026-10-03_1257-001.png",
+                ExportLayout.photoFile(photo(1, 12, "originals/2026/11/uuid.png"), p.getVisitedOn(), 1));
+        assertEquals("2026-10-03_1257-007.jpg",
+                ExportLayout.photoFile(photo(7, 12, "originals/2026/11/uuid.jpg"), p.getVisitedOn(), 7));
         // 没有扩展名 / 扩展名不像扩展名时留空，宁可不带后缀也不要拼出半个文件名
-        assertEquals("originals/p12/2026-10-03_01",
-                service.originalEntryName(p, photo(1, 12, "originals/2026/11/noext"), 1));
-        assertEquals("originals/p12/2026-10-03_01",
-                service.originalEntryName(p, photo(1, 12, "originals/2026/11/x.verylongext"), 1));
-        // 日期缺失时用占位，不能让整条记录因为一个 null 掉出清单
-        assertEquals("originals/p12/unknown-date_01.png",
-                service.originalEntryName(place(12, "西湖", null), photo(1, 12, "originals/x.png"), 1));
+        assertEquals("2026-10-03_1257-001",
+                ExportLayout.photoFile(photo(1, 12, "originals/2026/11/noext"), p.getVisitedOn(), 1));
+        assertEquals("2026-10-03_1257-001",
+                ExportLayout.photoFile(photo(1, 12, "originals/2026/11/x.verylongext"), p.getVisitedOn(), 1));
+    }
+
+    @Test
+    @DisplayName("缺拍摄时间：文件名是 no-time，排在当天末尾（字母 > 数字），不假装成 00:00")
+    void photoWithoutTimeSortsLast() {
+        MediaExportPhoto noTime = new MediaExportPhoto(1L, 12L, "originals/a.jpg", null,
+                100, 100, 1L, null, null);
+        assertEquals("2026-10-03_no-time-001.jpg", ExportLayout.photoFile(noTime, LocalDate.of(2026, 10, 3), 1));
+        // 字符串排序就是文件夹里的真实顺序："2026-10-03_0940" < "2026-10-03_no-time"
+        assertTrue("2026-10-03_0940-001.jpg".compareTo("2026-10-03_no-time-001.jpg") < 0);
+    }
+
+    @Test
+    @DisplayName("同日多站：按记录顺序给 01/02，不靠地名排序")
+    void sameDayPlacesAreNumbered() {
+        Place first = place(1, "清水寺", LocalDate.of(2026, 10, 3));
+        Place second = place(2, "伏见稻荷", LocalDate.of(2026, 10, 3));
+        Map<Long, Integer> seq = ExportLayout.daySequences(List.of(first, second));
+
+        assertEquals(1, seq.get(1L));
+        assertEquals(2, seq.get(2L));
+        assertEquals("photos/2026/2026-10/2026-10-03_02_伏见稻荷", ExportLayout.placeFolder(second, seq.get(2L)));
+    }
+
+    @Test
+    @DisplayName("地点名清洗：非法字符变空格、压空白、超长截断、空了给占位")
+    void placeNameIsSanitizedForFolders() {
+        assertEquals("西湖", ExportLayout.safeName("西湖"));
+        assertEquals("A B", ExportLayout.safeName("A/B"));
+        assertEquals("A B", ExportLayout.safeName("  A    B  "));
+        assertEquals(ExportLayout.UNKNOWN_NAME, ExportLayout.safeName("   "));
+        assertEquals(ExportLayout.UNKNOWN_NAME, ExportLayout.safeName(null));
+        assertEquals("名".repeat(20), ExportLayout.safeName("名".repeat(30)));
+        // Windows 不允许目录名以点结尾
+        assertFalse(ExportLayout.safeName("西湖.").endsWith("."));
+    }
+
+    @Test
+    @DisplayName("缩略图：有 thumb_key 就一起打包并在清单里指路，没有就不写 thumb 字段")
+    void thumbnailsArePackedWhenAvailable() throws IOException {
+        when(placeMapper.selectList(any())).thenReturn(List.of(place(1, "西湖", LocalDate.of(2026, 10, 3))));
+        when(mediaPhotoClient.allForExport()).thenReturn(List.of(
+                withThumb(photo(11, 1, "originals/2026/11/a.jpg"), "thumbs/2026/11/a.webp")));
+        when(mediaPhotoClient.streamOriginal(eq("originals/2026/11/a.jpg"), any())).thenReturn(streamOf(new byte[]{1}));
+        when(mediaPhotoClient.streamOriginal(eq("thumbs/2026/11/a.webp"), any())).thenReturn(streamOf(new byte[]{2, 2}));
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        newService().writeArchive(out);
+
+        Map<String, byte[]> entries = unzip(out.toByteArray());
+        String folder = "photos/2026/2026-10/2026-10-03_01_西湖/";
+        String thumbs = "thumbs/2026/2026-10/2026-10-03_01_西湖/";
+        assertTrue(entries.containsKey(thumbs + "2026-10-03_1257-001.webp"), "缩略图与 photos 同构");
+        JsonNode photoNode = MAPPER.readTree(entries.get(MANIFEST)).get("places").get(0).get("photos").get(0);
+        assertEquals(thumbs + "2026-10-03_1257-001.webp", photoNode.get("thumb").asText());
+        assertEquals(folder + "2026-10-03_1257-001.jpg", photoNode.get("file").asText());
+    }
+
+    @Test
+    @DisplayName("缩略图取不到：不影响原图与整包，只是这一张没有 thumb")
+    void missingThumbnailDoesNotBreakArchive() throws IOException {
+        when(placeMapper.selectList(any())).thenReturn(List.of(place(1, "西湖", LocalDate.of(2026, 10, 3))));
+        when(mediaPhotoClient.allForExport()).thenReturn(List.of(
+                withThumb(photo(11, 1, "originals/2026/11/a.jpg"), "thumbs/2026/11/gone.webp")));
+        when(mediaPhotoClient.streamOriginal(eq("originals/2026/11/a.jpg"), any())).thenReturn(streamOf(new byte[]{1}));
+        when(mediaPhotoClient.streamOriginal(eq("thumbs/2026/11/gone.webp"), any()))
+                .thenThrow(new RuntimeException("404"));
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ExportService.Stats stats = newService().writeArchive(out);
+
+        assertEquals(1, stats.photos(), "缩略图失败不能把原图算成丢件");
+        assertEquals(0, stats.missingPhotos());
+        JsonNode photoNode = MAPPER.readTree(unzip(out.toByteArray()).get(MANIFEST))
+                .get("places").get(0).get("photos").get(0);
+        assertTrue(photoNode.get("thumb").isNull());
+        assertTrue(photoNode.get("complete").asBoolean(), "原图是完整的，只是没有缩略图");
+    }
+
+    @Test
+    @DisplayName("画廊与说明书自解释：数据内嵌、不 fetch，且地点名里的 </script> 不会打断页面")
+    void galleryAndReadmeAreSelfContained() throws IOException {
+        Place tricky = place(1, "西湖", LocalDate.of(2026, 10, 3));
+        tricky.setNote("顺手拍到的 </script> 结尾");
+        when(placeMapper.selectList(any())).thenReturn(List.of(tricky));
+        when(mediaPhotoClient.allForExport()).thenReturn(List.of(photo(11, 1, "originals/a.jpg")));
+        when(mediaPhotoClient.streamOriginal(any(), any())).thenReturn(streamOf(new byte[]{1}));
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        newService().writeArchive(out);
+        Map<String, byte[]> entries = unzip(out.toByteArray());
+
+        String gallery = text(entries, "index.html");
+        assertTrue(gallery.contains("\"西湖\""), "地点名必须在页面数据里");
+        assertTrue(gallery.contains("<\\/script>"), "内嵌 JSON 里的 </script> 必须被转义");
+        assertFalse(gallery.contains("fetch("), "file:// 下 fetch 会被拦，画廊不能依赖它");
+        assertTrue(gallery.contains("photos/2026/2026-10/2026-10-03_01_西湖/2026-10-03_1257-001.jpg"));
+
+        String readme = text(entries, "README.md");
+        assertTrue(readme.contains("1 条记录"), "说明书里的数字必须是这次导出的真实值");
+        assertFalse(readme.contains("清水寺"), "模板里的示例目录名不能漏进真包");
+        assertFalse(readme.contains("{{"), "占位符必须全部替换掉");
     }
 
     /**
-     * 带筛选导出（T-导出）：参数与时间轴页面一一对应，必须过滤出同一批记录。
+     * 带筛选导出：参数与时间轴页面一一对应，必须过滤出同一批记录。
      *
      * <p>特意混了"月份跨年""有照片要靠 media 张数""未评分"这几种容易与页面算出不同结果的组合：
      * 页面写"当前 1 条"，包里就必须是 1 条，多一条少一条都是数据事故。</p>
      */
     @Test
-    @DisplayName("带筛选导出：时间/地点/关键词/内容与页面同口径")
+    @DisplayName("带筛选导出：时间/地点/关键词/内容与页面同口径；回执张数只算选中的地点")
     void exportWithFilters() {
         Place west = place(1, "西湖", LocalDate.of(2026, 10, 3));
         Place lingyin = place(2, "灵隐寺", LocalDate.of(2026, 11, 16));
@@ -345,6 +472,11 @@ class ExportServiceTest {
         assertTrue(service.prepare(new ExportService.Filters(null, null, null, null, null, null, "multi")).places().isEmpty());
         // 无参数 = 全量，老行为不变
         assertEquals(3, service.prepare().places().size());
+
+        // 回执张数只算选中的地点：全量 1 张；筛到"只有灵隐寺"就该是 0 张
+        assertEquals(1, service.prepare().photoCount());
+        assertEquals(0, service.prepare(new ExportService.Filters(2026, 11, null, null, null, null, null)).photoCount());
+        assertTrue(service.prepare().originalBytes() > 0);
     }
 
     private static List<Long> ids(ExportService.Plan plan) {

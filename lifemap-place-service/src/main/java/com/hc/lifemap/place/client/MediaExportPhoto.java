@@ -15,6 +15,7 @@ import java.time.OffsetDateTime;
  * 让 media 以后加字段时这里不至于整体反序列化失败。</p>
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
-public record MediaExportPhoto(Long id, Long placeId, String objectKey,
-                               Integer width, Integer height, Long bytes, OffsetDateTime takenAt) {
+public record MediaExportPhoto(Long id, Long placeId, String objectKey, String thumbKey,
+                               Integer width, Integer height, Long bytes, OffsetDateTime takenAt,
+                               String takenAtSource) {
 }
