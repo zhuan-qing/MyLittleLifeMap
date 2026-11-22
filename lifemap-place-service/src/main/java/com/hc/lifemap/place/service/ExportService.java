@@ -249,7 +249,12 @@ public class ExportService {
                 entries.add(new ManifestPhoto(entryName, thumbEntry, photo.width(), photo.height(),
                         photo.bytes(), photo.takenAt(), photo.takenAtSource(), complete, ++csvRow));
             }
-            manifestPlaces.add(ManifestPlace.from(place, folder, entries));
+            ManifestPlace manifestPlace = ManifestPlace.from(place, folder, entries);
+            manifestPlaces.add(manifestPlace);
+            // 单个文件夹的自我说明：把 photos/2026/2026-10/2026-10-03_01_西湖/ 整个拷给别人时，
+            // 它自己就能说清"这是哪、什么时候、几张"，不必带上 200MB 的整包
+            writeText(zip, folder + "/" + ExportLayout.PLACE_INFO_FILE,
+                    objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(manifestPlace));
         }
 
         Manifest manifest = new Manifest(ExportLayout.SCHEMA_VERSION, root, OffsetDateTime.now().withNano(0),
@@ -260,6 +265,7 @@ public class ExportService {
         // file:// 下 fetch 会被 CORS 拦掉，双击打开的档案必须是零请求的。
         writeText(zip, ExportLayout.GALLERY_ENTRY, ExportDocs.gallery(manifestJson(manifest)));
         writeText(zip, ExportLayout.README_ENTRY, ExportDocs.readme(manifest, plan.originalBytes()));
+        writeText(zip, ExportLayout.CSV_ENTRY, ExportDocs.photosCsv(manifest));
         writeManifest(zip, ExportLayout.MANIFEST_ENTRY, manifest);
 
         // finish 写中央目录；out 本身不能关，关了就轮不到容器收尾

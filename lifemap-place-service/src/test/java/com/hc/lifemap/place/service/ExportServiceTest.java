@@ -437,6 +437,55 @@ class ExportServiceTest {
         assertFalse(readme.contains("{{"), "占位符必须全部替换掉");
     }
 
+    @Test
+    @DisplayName("照片表格：UTF-8 BOM、行数对得上、csv_row 与清单同源、含逗号的地名加引号")
+    void photosCsvMatchesManifest() throws IOException {
+        Place tricky = place(1, "西湖,断桥", LocalDate.of(2026, 10, 3));
+        when(placeMapper.selectList(any())).thenReturn(List.of(tricky));
+        when(mediaPhotoClient.allForExport()).thenReturn(List.of(
+                photo(11, 1, "originals/a.jpg"), photo(12, 1, "originals/b.jpg")));
+        when(mediaPhotoClient.streamOriginal(any(), any())).thenReturn(streamOf(new byte[]{1}));
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        newService().writeArchive(out);
+        Map<String, byte[]> entries = unzip(out.toByteArray());
+
+        String csv = text(entries, "data/photos.csv");
+        assertTrue(csv.startsWith("\uFEFF"), "没有 BOM，Excel 在中文 Windows 上会按 GBK 解出乱码");
+        String[] lines = csv.substring(1).split("\n");
+        assertEquals(3, lines.length, "表头 + 两张照片");
+        assertTrue(lines[0].startsWith("file,thumb,place_id,place_name"), "列名要能一眼看懂");
+        assertTrue(lines[1].contains("\"西湖,断桥\""), "含逗号的地名必须整体加引号，否则整行错列");
+
+        JsonNode manifest = MAPPER.readTree(entries.get(MANIFEST));
+        JsonNode photos = manifest.get("places").get(0).get("photos");
+        for (int i = 0; i < photos.size(); i++) {
+            assertEquals(i + 2, photos.get(i).get("csvRow").asInt(), "表头占第 1 行");
+            assertTrue(lines[i + 1].contains(photos.get(i).get("file").asText()),
+                    "CSV 第一列就是包内路径，行号与清单不能再各算一遍");
+        }
+    }
+
+    @Test
+    @DisplayName("每个地点文件夹都有自己的 _place.json：拷走一个目录也能自解释")
+    void placeFolderCarriesItsOwnInfo() throws IOException {
+        when(placeMapper.selectList(any())).thenReturn(List.of(place(1, "西湖", LocalDate.of(2026, 10, 3))));
+        when(mediaPhotoClient.allForExport()).thenReturn(List.of(photo(11, 1, "originals/a.jpg")));
+        when(mediaPhotoClient.streamOriginal(any(), any())).thenReturn(streamOf(new byte[]{1}));
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        newService().writeArchive(out);
+        Map<String, byte[]> entries = unzip(out.toByteArray());
+
+        String folder = "photos/2026/2026-10/2026-10-03_01_西湖/";
+        JsonNode info = MAPPER.readTree(text(entries, folder + "_place.json"));
+        assertEquals("西湖", info.get("name").asText());
+        assertEquals("2026-10-03", info.get("visitedOn").asText());
+        assertEquals(folder.replaceAll("/$", ""), info.get("folder").asText());
+        assertEquals(1, info.get("photos").size());
+        assertEquals(folder + "2026-10-03_1257-001.jpg", info.get("photos").get(0).get("file").asText());
+    }
+
     /**
      * 带筛选导出：参数与时间轴页面一一对应，必须过滤出同一批记录。
      *
