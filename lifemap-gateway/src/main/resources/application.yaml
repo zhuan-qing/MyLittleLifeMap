@@ -82,10 +82,12 @@ spring:
         #    metadata 里的 response-timeout 只对这条路由生效，单位毫秒。
         #    注意 predicates 里别再写 /api/export —— 两条都匹配时以 id 靠前的为准，
         #    留着只会让"到底走哪条"变成需要推理的事。
+        #    预演（/api/export/preview）也挂这条：`/api/export/**` 不匹配裸路径，
+        #    所以两个模式都要写，少一个就是 404。
         - id: place-export
           uri: lb://place-service
           predicates:
-            - Path=/api/export
+            - Path=/api/export,/api/export/**
           metadata:
             response-timeout: 1800000
         # 4) 统计与点亮（stats-service）
