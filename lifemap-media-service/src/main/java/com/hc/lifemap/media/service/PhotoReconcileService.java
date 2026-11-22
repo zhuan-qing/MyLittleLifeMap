@@ -206,7 +206,8 @@ public class PhotoReconcileService {
         int scanned = 0;
         int removed = 0;
         for (String prefix : List.of(properties.originPrefix() + "/",
-                properties.webpPrefix() + "/", properties.thumbPrefix() + "/")) {
+                properties.webpPrefix() + "/", properties.midPrefix() + "/",
+                properties.thumbPrefix() + "/")) {
             for (S3Storage.StoredObject object : storage.list(prefix)) {
                 scanned++;
                 if (liveKeys.contains(object.key())) {
@@ -236,15 +237,18 @@ public class PhotoReconcileService {
         for (Photo photo : photoMapper.selectLiveKeys()) {
             addIfPresent(keys, photo.getObjectKey());
             addIfPresent(keys, photo.getWebpKey());
+            // 少了这一行，mids/ 下的对象会被当成孤儿删掉——活照片的中间档就没了
+            addIfPresent(keys, photo.getMidKey());
             addIfPresent(keys, photo.getThumbKey());
         }
         return keys;
     }
 
     private static List<String> keysOf(Photo photo) {
-        List<String> keys = new ArrayList<>(3);
+        List<String> keys = new ArrayList<>(4);
         addIfPresent(keys, photo.getObjectKey());
         addIfPresent(keys, photo.getWebpKey());
+        addIfPresent(keys, photo.getMidKey());
         addIfPresent(keys, photo.getThumbKey());
         return keys;
     }

@@ -52,11 +52,12 @@ public class PhotoCommandService {
 
         removeQuietly(photo.getObjectKey());
         removeQuietly(photo.getWebpKey());
+        removeQuietly(photo.getMidKey());
         removeQuietly(photo.getThumbKey());
         log.info("照片已软删: id={} placeId={}", photoId, photo.getPlaceId());
     }
 
-    /** 单个对象删失败不影响其余两个，也不影响已提交的软删——留给 P6-T03 的对账任务收尾。 */
+    /** 单个对象删失败不影响其余三个，也不影响已提交的软删——留给 P6-T03 的对账任务收尾。 */
     private void removeQuietly(String key) {
         if (key == null || key.isBlank()) {
             return;

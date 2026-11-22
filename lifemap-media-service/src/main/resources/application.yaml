@@ -78,9 +78,11 @@ lifemap:
       bucket: ${RUSTFS_BUCKET:lifemap}
       # 预签名地址有效期；S3 的 signatureDuration 上限 7 天，这里压到 1 小时
       presign-ttl: 1h
-      # 原图与缩略图同桶不同前缀，按 年/月/uuid 分片，避免单目录膨胀
+      # 原图与派生图同桶不同前缀，按 年/月/uuid 分片，避免单目录膨胀
       origin-prefix: originals
       webp-prefix: webp
+      # 1200px 中间档：详情页竖图、相册缩略用它，别再整张下 2048
+      mid-prefix: mids
       thumb-prefix: thumbs
   # 孤儿照片对账（P6-T03）：每日消费 place_event + 全量扫描桶里的无引用对象
   reconcile:

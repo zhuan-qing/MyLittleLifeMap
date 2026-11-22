@@ -36,7 +36,7 @@ import static org.mockito.Mockito.when;
 class PhotoReconcileServiceTest {
 
     private static final S3Properties PROPS = new S3Properties("http://127.0.0.1:9000", "key", "secret",
-            "lifemap", Duration.ofHours(1), "originals", "webp", "thumbs");
+            "lifemap", Duration.ofHours(1), "originals", "webp", "mids", "thumbs");
 
     @Mock
     private PhotoMapper photoMapper;
@@ -57,6 +57,7 @@ class PhotoReconcileServiceTest {
         photo.setPlaceId(placeId);
         photo.setObjectKey("originals/2026/11/" + base + ".png");
         photo.setWebpKey("webp/2026/11/" + base + ".webp");
+        photo.setMidKey("mids/2026/11/" + base + ".webp");
         photo.setThumbKey("thumbs/2026/11/" + base + ".webp");
         return photo;
     }
@@ -64,12 +65,13 @@ class PhotoReconcileServiceTest {
     private void emptyBucket() {
         when(storage.list("originals/")).thenReturn(List.of());
         when(storage.list("webp/")).thenReturn(List.of());
+        when(storage.list("mids/")).thenReturn(List.of());
         when(storage.list("thumbs/")).thenReturn(List.of());
         when(photoMapper.selectLiveKeys()).thenReturn(List.of());
     }
 
     @Test
-    @DisplayName("地点已删：三个对象都删掉，事件回执，报告里的数字对得上")
+    @DisplayName("地点已删：四个对象都删掉，事件回执，报告里的数字对得上")
     void purgesObjectsThenAcks() {
         when(placeEventClient.pending(500)).thenReturn(ApiResponse.ok(List.of(
                 new PlaceEventClient.PendingEvent(47L, 18L, "PLACE_DELETED", true))));
@@ -83,11 +85,12 @@ class PhotoReconcileServiceTest {
         assertEquals(1, report.eventsAcked());
         assertEquals(1, report.placesPurged());
         assertEquals(1, report.photosPurged());
-        // 一张照片三个对象：原图 / webp / 缩略图，少删一个就是漏
-        assertEquals(3, report.objectsRemoved());
+        // 一张照片四个对象：原图 / 2048 / 1200 / 480，少删一个就是漏
+        assertEquals(4, report.objectsRemoved());
         assertEquals(0, report.failures());
         verify(storage).remove("originals/2026/11/a.png");
         verify(storage).remove("webp/2026/11/a.webp");
+        verify(storage).remove("mids/2026/11/a.webp");
         verify(storage).remove("thumbs/2026/11/a.webp");
     }
 
@@ -118,6 +121,7 @@ class PhotoReconcileServiceTest {
                 new S3Storage.StoredObject(fresh, Instant.now().minus(Duration.ofHours(1)), 10L),
                 new S3Storage.StoredObject(old, Instant.now().minus(Duration.ofDays(8)), 10L)));
         when(storage.list("webp/")).thenReturn(List.of());
+        when(storage.list("mids/")).thenReturn(List.of());
         when(storage.list("thumbs/")).thenReturn(List.of());
 
         PhotoReconcileService.ReconcileReport report = newService().reconcile();
@@ -152,6 +156,7 @@ class PhotoReconcileServiceTest {
         when(storage.list("originals/")).thenReturn(List.of(new S3Storage.StoredObject(
                 "originals/2026/11/live.png", Instant.now().minus(Duration.ofDays(30)), 10L)));
         when(storage.list("webp/")).thenReturn(List.of());
+        when(storage.list("mids/")).thenReturn(List.of());
         when(storage.list("thumbs/")).thenReturn(List.of());
 
         PhotoReconcileService.ReconcileReport report = newService().reconcile();

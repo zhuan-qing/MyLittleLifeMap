@@ -56,15 +56,17 @@ public class ImportBatchService {
     private final PhotoUploadService uploadService;
     private final PhotoUrlResolver urlResolver;
     private final S3Storage storage;
+    private final PhotoCommandService commandService;
 
     public ImportBatchService(ImportBatchMapper batchMapper, PhotoMapper photoMapper,
                               PhotoUploadService uploadService, PhotoUrlResolver urlResolver,
-                              S3Storage storage) {
+                              S3Storage storage, PhotoCommandService commandService) {
         this.batchMapper = batchMapper;
         this.photoMapper = photoMapper;
         this.uploadService = uploadService;
         this.urlResolver = urlResolver;
         this.storage = storage;
+        this.commandService = commandService;
     }
 
     /**
@@ -94,6 +96,14 @@ public class ImportBatchService {
      *            "当前张数"当序号——两个请求会读到同一个数
      */
     public PhotoVO upload(long batchId, Integer seq, MultipartFile file) {
+        return upload(batchId, seq, file, null);
+    }
+
+    /**
+     * @param clientModifiedMillis 客户端的文件修改时间（epoch 毫秒）。只有 EXIF 里没有拍摄时间
+     *                             时才会被用到，取值与校验见 {@code TakenAtResolver}
+     */
+    public PhotoVO upload(long batchId, Integer seq, MultipartFile file, Long clientModifiedMillis) {
         requireWritable(batchId);
 
         long uploaded = photoMapper.countByBatchId(batchId);
@@ -107,7 +117,7 @@ public class ImportBatchService {
             throw rejected(ErrorCode.BAD_REQUEST, "seq 必须在 0 到 " + (MAX_PHOTOS - 1) + " 之间");
         }
 
-        return uploadService.uploadToBatch(batchId, position, file);
+        return uploadService.uploadToBatch(batchId, position, file, clientModifiedMillis);
     }
 
     /** 批次详情与进度。刷新恢复靠它——所有事实以服务端为准。 */
@@ -129,7 +139,9 @@ public class ImportBatchService {
                                         .toString(),
                         photo.getLngWgs() == null ? null : photo.getLngWgs().doubleValue(),
                         photo.getLatWgs() == null ? null : photo.getLatWgs().doubleValue(),
-                        urlResolver.resolve(photo.getThumbKey())))
+                        urlResolver.resolve(photo.getThumbKey()),
+                        // 时间的出处跟着一起给：前端要据此标"按文件时间推定，可以改"
+                        photo.getTakenAtSource()))
                 .toList();
 
         return new ImportBatchVO(
@@ -168,8 +180,15 @@ public class ImportBatchService {
         List<Photo> photos = photoMapper.selectByBatchId(batchId);
         photoMapper.softDeleteByBatchId(batchId, OffsetDateTime.now());
 
+        // **四档都要在这儿**：原图 + webp(2048) + mid(1200) + 缩略图(480)。
+        //
+        // 这份清单以前只有三档——mid 是 V4 加的，当时只补了 PhotoCommandService 与
+        // PhotoReconcileService，漏了这一处，于是每次"放弃整批"都在 mids/ 下留一份
+        // 谁也看不见的孤儿（库里的行已软删，不会再被谁引用）。
+        // 再加档位时请同时看另外两份清单，或者干脆抽成一个共用方法。
         List<String> keys = photos.stream()
-                .flatMap(photo -> Stream.of(photo.getObjectKey(), photo.getWebpKey(), photo.getThumbKey()))
+                .flatMap(photo -> Stream.of(photo.getObjectKey(), photo.getWebpKey(),
+                        photo.getMidKey(), photo.getThumbKey()))
                 .filter(Objects::nonNull)
                 .toList();
         List<String> failed = storage.removeAll(keys);
@@ -180,6 +199,38 @@ public class ImportBatchService {
 
         log.info("批次已撤销: id={} photos={} objects={} 未删成={}",
                 batchId, photos.size(), keys.size(), failed.size());
+    }
+
+    /**
+     * 从批次里删掉一张导错的照片（误选进来的截图、表情包）。
+     *
+     * <p><b>为什么不是复用 {@code DELETE /api/photos/{id}}</b>：那个入口只认照片 id，
+     * 既拦不住"删一张已经绑到记录上的照片"，也没有"批次已确认 / 已过期就别动"的闸。
+     * 导入页的删除只能动**这一批里还没入库的**照片，所以这道闸放在这里。</p>
+     *
+     * <p>软删与四个对象的清理交给 {@link PhotoCommandService}：与详情页删照片必须是
+     * 同一套（含 V4 的 mid 档），各写一份迟早会漏掉一档派生图。</p>
+     *
+     * <p>幂等：删两次、两个标签页同时删同一个 id 都不报错——前端重试与双击删除
+     * 不该变成一次假的失败提示。</p>
+     *
+     * @param batchId 只能是这一批：照片不属于它（或已经绑到某条记录上）就 10404，不删
+     */
+    @Transactional
+    public void deletePhoto(long batchId, long photoId) {
+        requireWritable(batchId);
+
+        Photo photo = photoMapper.selectById(photoId);
+        if (photo == null || photo.getDeletedAt() != null) {
+            // 已经不在了（重复点、另一处删过）：当作成功
+            return;
+        }
+        if (photo.getBatchId() == null || photo.getBatchId() != batchId) {
+            throw rejected(ErrorCode.NOT_FOUND, "这张照片不在这一批里");
+        }
+
+        commandService.delete(photoId);
+        log.info("批次内照片已删除: batchId={} photoId={}", batchId, photoId);
     }
 
     /**

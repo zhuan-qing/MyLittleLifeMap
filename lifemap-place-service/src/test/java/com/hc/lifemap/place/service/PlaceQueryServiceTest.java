@@ -79,7 +79,8 @@ class PlaceQueryServiceTest {
     }
 
     private static MediaPhotoVO photo(long id, String thumbUrl) {
-        return new MediaPhotoVO(id, thumbUrl, "https://s3/webp/" + id + ".webp", 2048, 1536);
+        return new MediaPhotoVO(id, thumbUrl, "https://s3/mid/" + id + ".webp",
+                "https://s3/webp/" + id + ".webp", 2048, 1536);
     }
 
     private static Page<Place> pageOf(Place... places) {

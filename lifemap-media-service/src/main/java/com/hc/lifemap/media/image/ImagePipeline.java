@@ -20,10 +20,13 @@ import java.io.IOException;
 import java.util.Iterator;
 
 /**
- * 图片管线：按 EXIF 方向摆正 → 等比缩到目标长边 → 编码。两条产线，原图永不修改。
+ * 图片管线：按 EXIF 方向摆正 → 等比缩到目标长边 → 编码。三条产线，原图永不修改。
  *
- * <p>口径（来自桌面布局反推）：详情大图长边 2048、WebP q=0.82；缩略图长边 480、q=0.78。
- * 只缩不放——原图比目标还小时保持原样，放大只会白白变糊。</p>
+ * <p>口径（来自桌面布局反推）：详情大图长边 2048、WebP q=0.82；中等图长边 1200、q=0.80；
+ * 缩略图长边 480、q=0.78。只缩不放——原图比目标还小时保持原样，放大只会白白变糊。</p>
+ *
+ * <p>中间这一档（V4）是给"画框 400–900px"用的：详情页竖图只有 420 宽、相册缩略 240 高，
+ * 让它们去下 2048 的长边等于多花两三倍字节换不到任何清晰度。</p>
  *
  * <p>WebP 靠 {@code webp-imageio} 插件，JDK 自带编码器里没有它。插件缺失或编码抛错时降级为
  * JPEG q=0.85：宁可多占点体积，也不能让整次上传因为一个编码器失败。</p>
@@ -35,6 +38,8 @@ public class ImagePipeline {
 
     private static final int DETAIL_MAX_EDGE = 2048;
     private static final float DETAIL_QUALITY = 0.82f;
+    private static final int MID_MAX_EDGE = 1200;
+    private static final float MID_QUALITY = 0.80f;
     private static final int THUMB_MAX_EDGE = 480;
     private static final float THUMB_QUALITY = 0.78f;
     private static final float JPEG_FALLBACK_QUALITY = 0.85f;
@@ -43,15 +48,16 @@ public class ImagePipeline {
     public record Rendered(byte[] bytes, String contentType, String extension, int width, int height) {
     }
 
-    /** 两条产线 + 原图摆正后的尺寸（落库用这个，不是派生图的尺寸）。 */
-    public record Derived(Rendered detail, Rendered thumbnail, int width, int height) {
+    /** 三条产线 + 原图摆正后的尺寸（落库用这个，不是派生图的尺寸）。 */
+    public record Derived(Rendered detail, Rendered middle, Rendered thumbnail, int width, int height) {
     }
 
     /** 启动自检：没有 WebP writer 时上传仍然能跑，但会一直降级，值得在启动日志里喊一声。 */
     @PostConstruct
     void checkEncoder() {
         if (ImageIO.getImageWritersByFormatName("webp").hasNext()) {
-            log.info("WebP 编码器就绪，派生图按 webp q={} / {} 输出", DETAIL_QUALITY, THUMB_QUALITY);
+            log.info("WebP 编码器就绪，派生图按 webp q={} / {} / {} 输出",
+                    DETAIL_QUALITY, MID_QUALITY, THUMB_QUALITY);
         } else {
             log.warn("未找到 WebP 编码器，派生图将降级为 JPEG q={}", JPEG_FALLBACK_QUALITY);
         }
@@ -61,8 +67,20 @@ public class ImagePipeline {
         BufferedImage upright = applyOrientation(decode(original), meta.orientation());
         return new Derived(
                 render(upright, DETAIL_MAX_EDGE, DETAIL_QUALITY),
+                render(upright, MID_MAX_EDGE, MID_QUALITY),
                 render(upright, THUMB_MAX_EDGE, THUMB_QUALITY),
                 upright.getWidth(), upright.getHeight());
+    }
+
+    /**
+     * 只补中间档（存量照片回填用）。
+     *
+     * <p>与 {@link #derive} 共用解码、摆正与缩放，但不再重算 2048 / 480 —— 那两个对象
+     * 已经在桶里了，重算只会白烧 CPU，还会覆盖掉同一批 key。</p>
+     */
+    public Rendered deriveMid(byte[] original, ExifMeta meta) {
+        BufferedImage upright = applyOrientation(decode(original), meta.orientation());
+        return render(upright, MID_MAX_EDGE, MID_QUALITY);
     }
 
     private BufferedImage decode(byte[] bytes) {

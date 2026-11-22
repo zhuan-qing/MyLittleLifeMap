@@ -8,6 +8,7 @@ import com.hc.lifemap.media.image.ExifMeta;
 import com.hc.lifemap.media.image.ExifReader;
 import com.hc.lifemap.media.image.ImagePipeline;
 import com.hc.lifemap.media.image.PhotoMeta;
+import com.hc.lifemap.media.image.TakenAtResolver;
 import com.hc.lifemap.media.mapper.PhotoMapper;
 import com.hc.lifemap.media.storage.PhotoUrlResolver;
 import com.hc.lifemap.media.storage.S3Storage;
@@ -20,7 +21,6 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.time.LocalDate;
-import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
@@ -29,7 +29,7 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * 上传编排：校验 → 派生 → 三个对象落桶 → 写 photo 表 → 回可渲染地址。
+ * 上传编排：校验 → 派生 → 四个对象落桶（原图 / 2048 / 1200 / 480）→ 写 photo 表 → 回可渲染地址。
  *
  * <p>顺序是有讲究的：先派生再落盘，解不开的图不会在桶里留垃圾；先落对象再写库，
  * 库里出现行时对象一定已经可读——反过来会出现"有记录但图 404"。</p>
@@ -52,15 +52,18 @@ public class PhotoUploadService {
     private final S3Storage storage;
     private final S3Properties properties;
     private final ExifReader exifReader;
+    private final TakenAtResolver takenAtResolver;
     private final ImagePipeline pipeline;
     private final PhotoMapper photoMapper;
     private final PhotoUrlResolver urlResolver;
 
     public PhotoUploadService(S3Storage storage, S3Properties properties, ExifReader exifReader,
-                              ImagePipeline pipeline, PhotoMapper photoMapper, PhotoUrlResolver urlResolver) {
+                              TakenAtResolver takenAtResolver, ImagePipeline pipeline,
+                              PhotoMapper photoMapper, PhotoUrlResolver urlResolver) {
         this.storage = storage;
         this.properties = properties;
         this.exifReader = exifReader;
+        this.takenAtResolver = takenAtResolver;
         this.pipeline = pipeline;
         this.photoMapper = photoMapper;
         this.urlResolver = urlResolver;
@@ -75,7 +78,7 @@ public class PhotoUploadService {
         }
         List<PhotoVO> result = new ArrayList<>(files.length);
         for (MultipartFile file : files) {
-            result.add(uploadOne(placeId, null, null, file));
+            result.add(uploadOne(placeId, null, null, file, null));
         }
         return result;
     }
@@ -91,10 +94,21 @@ public class PhotoUploadService {
      *                 并发上传时用计数会撞号
      */
     public PhotoVO uploadToBatch(long batchId, int batchSeq, MultipartFile file) {
-        return uploadOne(null, batchId, batchSeq, file);
+        return uploadToBatch(batchId, batchSeq, file, null);
     }
 
-    private PhotoVO uploadOne(Long placeId, Long batchId, Integer batchSeq, MultipartFile file) {
+    /**
+     * @param clientModifiedMillis 客户端拿到的文件修改时间（epoch 毫秒）。EXIF 被剥掉的图
+     *                             靠它把"什么时候拍的"找回来；没传也不影响上传，只是会退回
+     *                             上传时刻，并在 {@code taken_at_source} 里标成 {@code upload}。
+     */
+    public PhotoVO uploadToBatch(long batchId, int batchSeq, MultipartFile file,
+                                 Long clientModifiedMillis) {
+        return uploadOne(null, batchId, batchSeq, file, clientModifiedMillis);
+    }
+
+    private PhotoVO uploadOne(Long placeId, Long batchId, Integer batchSeq, MultipartFile file,
+                              Long clientModifiedMillis) {
         if (file == null || file.isEmpty()) {
             throw new PhotoRejected(ErrorCode.BAD_REQUEST, "存在空文件");
         }
@@ -126,11 +140,14 @@ public class PhotoUploadService {
 
         String originKey = properties.originPrefix() + "/" + base + "." + extensionOf(contentType);
         String webpKey = properties.webpPrefix() + "/" + base + "." + derived.detail().extension();
+        String midKey = properties.midPrefix() + "/" + base + "." + derived.middle().extension();
         String thumbKey = properties.thumbPrefix() + "/" + base + "." + derived.thumbnail().extension();
 
         storage.put(originKey, new ByteArrayInputStream(bytes), bytes.length, contentType);
         storage.put(webpKey, new ByteArrayInputStream(derived.detail().bytes()),
                 derived.detail().bytes().length, derived.detail().contentType());
+        storage.put(midKey, new ByteArrayInputStream(derived.middle().bytes()),
+                derived.middle().bytes().length, derived.middle().contentType());
         storage.put(thumbKey, new ByteArrayInputStream(derived.thumbnail().bytes()),
                 derived.thumbnail().bytes().length, derived.thumbnail().contentType());
 
@@ -140,24 +157,31 @@ public class PhotoUploadService {
         photo.setBatchSeq(batchSeq);
         photo.setObjectKey(originKey);
         photo.setWebpKey(webpKey);
+        photo.setMidKey(midKey);
         photo.setThumbKey(thumbKey);
         photo.setWidth(derived.width());
         photo.setHeight(derived.height());
         // 存原图字节数，不是派生图——这列回答的是"这条记录占了多少磁盘"
         photo.setBytes((long) bytes.length);
-        // EXIF 没有拍摄时间时回落为上传时间，免得列表里出现时间空白的记录
-        photo.setTakenAt(exif.takenAt() == null ? OffsetDateTime.now() : exif.takenAt());
+        // 时间的三级回落（EXIF → 微信文件名毫秒 → 客户端文件时间 → 上传时刻）见 TakenAtResolver。
+        // 以前这里只有"EXIF 或 now()"，微信那批图全被记成了上传那一刻——而且因为 taken_at
+        // 永远有值，导入界面上的"需补日期"永远不会亮，用户看不出那是猜的。
+        TakenAtResolver.Resolved taken = takenAtResolver.resolve(
+                exif.takenAt(), file.getOriginalFilename(), clientModifiedMillis);
+        photo.setTakenAt(taken.at());
+        photo.setTakenAtSource(taken.source());
         // 坐标只存 WGS 原值；没有 GPS 就是 null，批量分组会把它当成"无位置"
         photo.setLngWgs(meta.lngWgs() == null ? null : BigDecimal.valueOf(meta.lngWgs()));
         photo.setLatWgs(meta.latWgs() == null ? null : BigDecimal.valueOf(meta.latWgs()));
         photoMapper.insert(photo);
 
-        log.info("照片已入库: id={} placeId={} batchId={} seq={} {}x{} origin={}B webp={}B thumb={}B orientation={}",
+        log.info("照片已入库: id={} placeId={} batchId={} seq={} {}x{} origin={}B webp={}B mid={}B thumb={}B orientation={}",
                 photo.getId(), placeId, batchId, batchSeq, derived.width(), derived.height(), bytes.length,
-                derived.detail().bytes().length, derived.thumbnail().bytes().length, exif.orientation());
+                derived.detail().bytes().length, derived.middle().bytes().length,
+                derived.thumbnail().bytes().length, exif.orientation());
 
-        return new PhotoVO(photo.getId(), urlResolver.resolve(thumbKey), urlResolver.resolve(webpKey),
-                derived.width(), derived.height());
+        return new PhotoVO(photo.getId(), urlResolver.resolve(thumbKey), urlResolver.resolve(midKey),
+                urlResolver.resolve(webpKey), derived.width(), derived.height());
     }
 
     private byte[] readBytes(MultipartFile file) {

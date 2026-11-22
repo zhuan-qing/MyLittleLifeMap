@@ -29,6 +29,7 @@ import org.springframework.web.multipart.MultipartFile;
  * <pre>
  * POST /api/import/batches                     开一个批次
  * POST /api/import/batches/{id}/photos         往批次里加一张（multipart，字段名 file）
+ * DELETE /api/import/batches/{id}/photos/{pid} 删掉这一批里导错的一张
  * GET  /api/import/batches/{id}                批次详情与进度（刷新恢复靠它）
  * </pre>
  *
@@ -66,21 +67,41 @@ public class ImportController {
     /**
      * 加一张照片。{@code seq} 由前端给（它知道这是第几张）；不传时按当前张数兜底，
      * 并发场景下会撞号，所以只作为兼容路径。
+     *
+     * <p>{@code lastModified} 是浏览器 {@code File.lastModified}（epoch 毫秒）。微信那批图
+     * EXIF 被剥掉了，这是"什么时候拍的"最后一条线索；不传也能传，只是时间会退回上传时刻，
+     * 并在 {@code taken_at_source} 里标成 {@code upload}。</p>
      */
     @PostMapping(path = "/batches/{id}/photos", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ApiResponse<PhotoVO> upload(
             @PathVariable long id,
             @RequestParam(name = "seq", required = false) Integer seq,
+            @RequestParam(name = "lastModified", required = false) Long lastModified,
             @RequestParam(name = "file", required = false) MultipartFile file) {
         if (file == null || file.isEmpty()) {
             return ApiResponse.fail(ErrorCode.BAD_REQUEST, "没有收到文件，字段名应为 file");
         }
-        return ApiResponse.ok(batchService.upload(id, seq, file));
+        return ApiResponse.ok(batchService.upload(id, seq, file, lastModified));
     }
 
     @GetMapping("/batches/{id}")
     public ApiResponse<ImportBatchVO> detail(@PathVariable long id) {
         return ApiResponse.ok(batchService.detail(id));
+    }
+
+    /**
+     * 删掉这一批里导错的一张照片（误选进来的截图、表情包）。
+     *
+     * <p>路径挂在批次下而不是写成 {@code DELETE /api/photos/{id}}：后者只认照片 id，
+     * 拦不住"删一张已经绑到记录上的照片"，也不认批次状态。选了哪几张就删哪几张，
+     * 前端一张一次——单张失败只是这一张失败，不会让整批回滚。</p>
+     *
+     * <p>幂等：重复删同一个 id 也返回成功。</p>
+     */
+    @DeleteMapping("/batches/{id}/photos/{photoId}")
+    public ApiResponse<Void> removePhoto(@PathVariable long id, @PathVariable long photoId) {
+        batchService.deletePhoto(id, photoId);
+        return ApiResponse.ok();
     }
 
     /**

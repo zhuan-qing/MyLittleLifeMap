@@ -8,6 +8,11 @@ package com.hc.lifemap.media.dto;
  *
  * <p>坐标只给 WGS-84 原值。前端分组用相对距离，同一批同一坐标系就够了；
  * 真要落库时由 place-service 的 {@code resolveCoordinates} 换算，媒体服务不碰坐标系。</p>
+ *
+ * <p>{@code takenAtSource} 说明 {@code takenAt} 是怎么来的：{@code exif} 是相机写的、
+ * 可以信；{@code filename}（微信文件名里的毫秒）、{@code filetime}（文件修改时间）、
+ * {@code upload}（上传时刻）都是推定值，导入界面必须标出来让用户能改。
+ * V5 之前入库的照片为 null。</p>
  */
 public record ImportPhotoVO(
         Long id,
@@ -15,5 +20,6 @@ public record ImportPhotoVO(
         String takenAt,
         Double lngWgs,
         Double latWgs,
-        String thumbUrl) {
+        String thumbUrl,
+        String takenAtSource) {
 }

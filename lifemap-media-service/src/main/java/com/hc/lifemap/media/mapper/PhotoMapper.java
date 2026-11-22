@@ -65,16 +65,35 @@ public interface PhotoMapper extends BaseMapper<Photo> {
     }
 
     /**
-     * 全部**有效**照片的三个 key（P6-T03 的孤儿判定基准），只取四列。
+     * 全部**有效**照片的四个 key（P6-T03 的孤儿判定基准），只取这几列。
      *
      * <p>只用有效行做基准是有意的：一条已软删的记录不该再"占着"对象，否则照片删除时对象没删掉
      * 的那些残留永远被这行记录保护着，扫描永远认为它们有用。宽限期由对象自身的写入时间兜，
      * 不靠记录状态兜。</p>
+     *
+     * <p>V4 加了 {@code mid_key}：少选这一列，mids/ 下的对象就会被判成孤儿删掉。</p>
      */
     default List<Photo> selectLiveKeys() {
         return selectList(Wrappers.<Photo>lambdaQuery()
-                .select(Photo::getId, Photo::getObjectKey, Photo::getWebpKey, Photo::getThumbKey)
+                .select(Photo::getId, Photo::getObjectKey, Photo::getWebpKey, Photo::getMidKey,
+                        Photo::getThumbKey)
                 .isNull(Photo::getDeletedAt));
+    }
+
+    /**
+     * 待补中间档的照片（V4 回填用）：{@code mid_key} 为空、且没被软删，按 id 升序取一批。
+     *
+     * <p>按 id 升序而不是随机：回填从老照片开始，跑完一轮就是一个连续区间，
+     * 下次再查直接从新的缺口继续，不会在库里反复打转。</p>
+     *
+     * <p>{@code LIMIT} 走 {@code last()}：limit 是调用方给的 int，没有拼接外部输入的风险。</p>
+     */
+    default List<Photo> selectMissingMid(int limit) {
+        return selectList(Wrappers.<Photo>lambdaQuery()
+                .isNull(Photo::getMidKey)
+                .isNull(Photo::getDeletedAt)
+                .orderByAsc(Photo::getId)
+                .last("LIMIT " + limit));
     }
 
     /**

@@ -114,6 +114,7 @@ public class InternalPhotoController {
 
     private PhotoVO toVo(Photo photo) {
         return new PhotoVO(photo.getId(), urlResolver.resolve(photo.getThumbKey()),
-                urlResolver.resolve(photo.getWebpKey()), photo.getWidth(), photo.getHeight());
+                urlResolver.resolve(photo.getMidKey()), urlResolver.resolve(photo.getWebpKey()),
+                photo.getWidth(), photo.getHeight());
     }
 }

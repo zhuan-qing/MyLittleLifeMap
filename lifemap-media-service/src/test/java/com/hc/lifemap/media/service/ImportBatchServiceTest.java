@@ -34,6 +34,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -62,11 +63,15 @@ class ImportBatchServiceTest {
     @Mock
     private S3Storage storage;
 
+    @Mock
+    private PhotoCommandService commandService;
+
     private ImportBatchService service;
 
     @BeforeEach
     void setUp() {
-        service = new ImportBatchService(batchMapper, photoMapper, uploadService, urlResolver, storage);
+        service = new ImportBatchService(batchMapper, photoMapper, uploadService, urlResolver, storage,
+                commandService);
     }
 
     /**
@@ -158,7 +163,18 @@ class ImportBatchServiceTest {
         service.upload(1L, null, file());
 
         // 序号应落在第 4 张（0 基）
-        verify(uploadService).uploadToBatch(eq(1L), eq(3), any(MultipartFile.class));
+        verify(uploadService).uploadToBatch(eq(1L), eq(3), any(MultipartFile.class), isNull());
+    }
+
+    @Test
+    @DisplayName("客户端给的 lastModified 原样传到底层上传")
+    void uploadPassesClientModifiedTime() {
+        when(batchMapper.selectById(1L)).thenReturn(pending(OffsetDateTime.now().plusHours(1)));
+        when(photoMapper.countByBatchId(1L)).thenReturn(0L);
+
+        service.upload(1L, 0, file(), 1_764_000_000_000L);
+
+        verify(uploadService).uploadToBatch(eq(1L), eq(0), any(MultipartFile.class), eq(1_764_000_000_000L));
     }
 
     @Test
@@ -167,6 +183,7 @@ class ImportBatchServiceTest {
         when(batchMapper.selectById(1L)).thenReturn(pending(OffsetDateTime.now().plusHours(1)));
 
         Photo located = photo(7L, 2, 120.1445, 30.2451);
+        located.setTakenAtSource("filename");
         Photo undated = photo(8L, 3, null, null);
         undated.setTakenAt(null);
         when(photoMapper.selectByBatchId(1L)).thenReturn(List.of(located, undated));
@@ -180,6 +197,9 @@ class ImportBatchServiceTest {
         assertEquals(120.1445, vo.photos().get(0).lngWgs().doubleValue(), 1e-9);
         assertNull(vo.photos().get(1).lngWgs(), "没有 GPS 就是 null，不能写成 0");
         assertNull(vo.photos().get(1).takenAt());
+        // 时间的出处要跟着照片一起回去，否则前端没法标"这是推定时间"
+        assertEquals("filename", vo.photos().get(0).takenAtSource());
+        assertNull(vo.photos().get(1).takenAtSource());
         // 不能是 Z：前端按字符串前 10 位取日期，UTC 表示会让凌晨拍的照片差一天
         assertTrue(vo.photos().get(0).takenAt().endsWith("+08:00"),
                 "实际：" + vo.photos().get(0).takenAt());
@@ -199,7 +219,7 @@ class ImportBatchServiceTest {
     /* ---------- 撤销（T15） ---------- */
 
     @Test
-    @DisplayName("撤销：软删记录、批量删三个对象、批次置撤销")
+    @DisplayName("撤销：软删记录、把四档对象一次删干净、批次置撤销")
     void revokeDeletesPhotosAndObjects() {
         when(batchMapper.selectById(1L)).thenReturn(pending(OffsetDateTime.now().plusHours(1)));
         when(photoMapper.selectByBatchId(1L)).thenReturn(List.of(photo(7L, 0, 120.1, 30.2)));
@@ -207,8 +227,11 @@ class ImportBatchServiceTest {
         service.revoke(1L);
 
         verify(photoMapper).softDeleteByBatchId(eq(1L), any(OffsetDateTime.class));
-        // 一张照片三个对象：原图 + webp + 缩略图
-        verify(storage).removeAll(argThat(keys -> keys.size() == 3));
+        // 断言**精确的四个 key**，不是 keys.size() == 4：
+        // 上一版这里写的是"三个对象"，于是漏掉 mid 也没人发现——少一档、换一档
+        // 都必须让这条用例红。四档 = 原图 + webp(2048) + mid(1200) + 缩略图(480)
+        verify(storage).removeAll(argThat(keys -> keys.equals(List.of(
+                "originals/a.jpg", "webp/a.webp", "mids/a.webp", "thumbs/a.webp"))));
         verify(batchMapper).update(any(), any());
     }
 
@@ -276,7 +299,80 @@ class ImportBatchServiceTest {
         assertEquals(ErrorCode.BAD_REQUEST, e.errorCode());
     }
 
+    /* ---------- 删掉本批里导错的一张 ---------- */
+
+    @Test
+    @DisplayName("删本批的一张：走与详情页同一套删除（软删 + 四个对象）")
+    void deletePhotoRemovesOwnPhoto() {
+        when(batchMapper.selectById(1L)).thenReturn(pending(OffsetDateTime.now().plusHours(1)));
+        when(photoMapper.selectById(7L)).thenReturn(inBatch(7L, 1L));
+
+        service.deletePhoto(1L, 7L);
+
+        verify(commandService).delete(7L);
+    }
+
+    @Test
+    @DisplayName("不属于这一批的照片不删——前端传错 id 不该删到别处")
+    void deletePhotoRejectsForeignPhoto() {
+        when(batchMapper.selectById(1L)).thenReturn(pending(OffsetDateTime.now().plusHours(1)));
+        when(photoMapper.selectById(7L)).thenReturn(inBatch(7L, 2L));
+
+        PhotoUploadService.PhotoRejected e = assertThrows(PhotoUploadService.PhotoRejected.class,
+                () -> service.deletePhoto(1L, 7L));
+
+        assertEquals(ErrorCode.NOT_FOUND, e.errorCode());
+        verify(commandService, never()).delete(anyLong());
+    }
+
+    @Test
+    @DisplayName("已经绑到记录上的照片（batch_id 为空）不能再从导入页删")
+    void deletePhotoRejectsBoundPhoto() {
+        when(batchMapper.selectById(1L)).thenReturn(pending(OffsetDateTime.now().plusHours(1)));
+        Photo bound = photo(7L, 0, 120.1, 30.2);
+        bound.setPlaceId(99L);
+        when(photoMapper.selectById(7L)).thenReturn(bound);
+
+        PhotoUploadService.PhotoRejected e = assertThrows(PhotoUploadService.PhotoRejected.class,
+                () -> service.deletePhoto(1L, 7L));
+
+        assertEquals(ErrorCode.NOT_FOUND, e.errorCode());
+        verify(commandService, never()).delete(anyLong());
+    }
+
+    @Test
+    @DisplayName("重复删是幂等的：照片早已不在，直接成功")
+    void deletePhotoIsIdempotent() {
+        when(batchMapper.selectById(1L)).thenReturn(pending(OffsetDateTime.now().plusHours(1)));
+        when(photoMapper.selectById(7L)).thenReturn(null);
+
+        service.deletePhoto(1L, 7L);
+
+        verify(commandService, never()).delete(anyLong());
+    }
+
+    @Test
+    @DisplayName("批次已确认就不再允许删——那一批的照片已经入库了")
+    void deletePhotoRejectsFinishedBatch() {
+        ImportBatch confirmed = pending(OffsetDateTime.now().plusHours(1));
+        confirmed.setStatus(ImportBatch.CONFIRMED);
+        when(batchMapper.selectById(1L)).thenReturn(confirmed);
+
+        PhotoUploadService.PhotoRejected e = assertThrows(PhotoUploadService.PhotoRejected.class,
+                () -> service.deletePhoto(1L, 7L));
+
+        assertEquals(ErrorCode.BAD_REQUEST, e.errorCode());
+        verify(commandService, never()).delete(anyLong());
+    }
+
     /* ---------- 辅助 ---------- */
+
+    /** 一张还挂在批次里的照片（还没绑到记录上）。 */
+    private static Photo inBatch(long id, long batchId) {
+        Photo photo = photo(id, 0, 120.1, 30.2);
+        photo.setBatchId(batchId);
+        return photo;
+    }
 
     private static ImportBatch pending(OffsetDateTime expiresAt) {
         ImportBatch batch = new ImportBatch();
@@ -294,9 +390,10 @@ class ImportBatchServiceTest {
         photo.setTakenAt(OffsetDateTime.parse("2026-10-02T10:14:47+08:00"));
         photo.setLngWgs(lng == null ? null : BigDecimal.valueOf(lng));
         photo.setLatWgs(lat == null ? null : BigDecimal.valueOf(lat));
-        // 三个对象都要有：撤销时按这三个 key 批量删
+        // 四档对象都要有：撤销时按这四个 key 批量删（漏一档就是一堆孤儿）
         photo.setObjectKey("originals/a.jpg");
         photo.setWebpKey("webp/a.webp");
+        photo.setMidKey("mids/a.webp");
         photo.setThumbKey("thumbs/a.webp");
         return photo;
     }

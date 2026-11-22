@@ -12,30 +12,47 @@ import java.time.OffsetDateTime;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-/** 尺寸与体积断言：长边 2048 / 480，等比不裁切，体积在口径内。 */
+/** 尺寸与体积断言：长边 2048 / 1200 / 480，等比不裁切，体积在口径内。 */
 class ImagePipelineTest {
 
     private final ImagePipeline pipeline = new ImagePipeline();
 
     @Test
-    void landmarkPhotoProducesTwoValidDerivatives() throws Exception {
+    void landmarkPhotoProducesThreeValidDerivatives() throws Exception {
         byte[] source = photo(4000, 3000);
         ImagePipeline.Derived derived = pipeline.derive(source, ExifMeta.none());
 
         ImagePipeline.Rendered detail = derived.detail();
+        ImagePipeline.Rendered mid = derived.middle();
         ImagePipeline.Rendered thumb = derived.thumbnail();
-        System.out.printf("source=%dKB detail=%dKB %dx%d thumb=%dKB %dx%d%n",
+        System.out.printf("source=%dKB detail=%dKB %dx%d mid=%dKB %dx%d thumb=%dKB %dx%d%n",
                 source.length / 1024, detail.bytes().length / 1024, detail.width(), detail.height(),
+                mid.bytes().length / 1024, mid.width(), mid.height(),
                 thumb.bytes().length / 1024, thumb.width(), thumb.height());
 
         assertEquals(2048, Math.max(detail.width(), detail.height()), "详情大图长边 2048");
         assertEquals(1536, Math.min(detail.width(), detail.height()), "短边等比，不裁切");
+        assertEquals(1200, Math.max(mid.width(), mid.height()), "中间档长边 1200");
+        assertEquals(900, Math.min(mid.width(), mid.height()), "中间档短边等比");
         assertEquals(480, Math.max(thumb.width(), thumb.height()), "缩略图长边 480");
         assertEquals("image/webp", detail.contentType());
+        assertEquals("image/webp", mid.contentType());
         assertTrue(detail.bytes().length < 800 * 1024, "详情大图应小于 800KB");
+        assertTrue(mid.bytes().length < 300 * 1024, "中间档应小于 300KB");
         assertTrue(thumb.bytes().length < 80 * 1024, "缩略图应小于 80KB");
         assertEquals(4000, derived.width(), "落库用的是原图去方向后的尺寸");
         assertEquals(3000, derived.height());
+    }
+
+    /** 回填用：只出中间档，不重算 2048 / 480（那两个对象已经在桶里了）。 */
+    @Test
+    void deriveMidOnlyProducesTheMiddleTier() throws Exception {
+        byte[] source = photo(4000, 3000);
+        ImagePipeline.Rendered mid = pipeline.deriveMid(source, ExifMeta.none());
+
+        assertEquals(1200, Math.max(mid.width(), mid.height()), "只补中间档，长边 1200");
+        assertEquals(900, Math.min(mid.width(), mid.height()));
+        assertEquals("image/webp", mid.contentType());
     }
 
     @Test

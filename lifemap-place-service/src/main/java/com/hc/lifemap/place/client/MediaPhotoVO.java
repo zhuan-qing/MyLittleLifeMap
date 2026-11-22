@@ -12,5 +12,6 @@ import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
  * 不该因为不认识那个字段就整体反序列化失败。</p>
  */
 @JsonIgnoreProperties(ignoreUnknown = true)
-public record MediaPhotoVO(Long id, String thumbUrl, String webpUrl, Integer width, Integer height) {
+public record MediaPhotoVO(Long id, String thumbUrl, String midUrl, String webpUrl,
+                           Integer width, Integer height) {
 }
