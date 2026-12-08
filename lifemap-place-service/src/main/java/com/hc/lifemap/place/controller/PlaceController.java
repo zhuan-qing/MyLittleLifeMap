@@ -92,7 +92,7 @@ public class PlaceController {
 
     /**
      * 新增一条到访记录。
-     *
+     *  这是测试
      * <p>{@code @Valid} 必须挂在 {@code @RequestBody} 参数上：由
      * {@code RequestResponseBodyMethodProcessor} 触发校验，写到类上或方法上都不生效，
      * 表现是"注解全在、错数据照样进库"。</p>
